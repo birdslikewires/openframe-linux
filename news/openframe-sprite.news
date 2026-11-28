@@ -1,3 +1,13 @@
+26.11.165	Warmth and Grey balance start from the middle, the OpenFrame's own colour, and let go near it, go back to it exactly.
+26.11.165	An OpenFrame 2 with a Sharp panel has the same warmer colour as an OpenFrame 1.
+26.11.164	The Shop follows an install to its end, rather than offering the update again partway through.
+26.11.164	The Shop's list stays where it was scrolled to as an install starts and finishes.
+26.11.163	About shows the screen's maker, the touch panel, and how many times the OpenFrame has started.
+26.11.162	The screen's colour can be set in Settings, Display, with Warmth for its white, which the panel shows cold, and Grey balance for the greys against it.
+26.11.162	Display has test patterns, with both sliders over them, to set the colour from where you usually see the screen.
+26.11.162	An OpenFrame 1's screen is warmer out of the box, close to a good phone or tablet.
+26.11.161	Now Playing's switch in Settings, Display, now stays as it's set.
+26.11.161	What's playing shows again straight away after the OpenFrame's interface restarts, such as after an update.
 26.11.150	What's playing now shows on the screen, with its artwork, while music plays from a service such as Shairport Sync.
 26.11.147	In questions on the screen, the button that does it is now at the bottom right, with Cancel to its left.
 26.11.144	Restart and Switch off have moved from Settings to a panel you drag down from the top of the screen, which can also turn the screen off. Settings has a new Services tab, for apps that run in the background.
