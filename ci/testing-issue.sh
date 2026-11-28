@@ -4,7 +4,7 @@
 # An issue, labelled testing and assigned to ASSIGNEE (the workflows give Andy's login: the
 # repositories belong to an organisation, which can't be assigned), lists what test units
 # have that other OpenFrames don't yet; each change is a comment on it, which GitHub sends to the
-# assignee (the GitHub app, and email). "ok" or "no" as a reply on it starts promote.yml. Under
+# assignee (the GitHub app, and email). "ok" or "no" as a reply on it starts promote.yml. Above
 # the table, what's new in each package since the version every OpenFrame has, from
 # news/<package>.news beside the pool (commits' News: lines), for whoever's testing.
 # An issue holds one decision: once it's answered (ok or no, by ASSIGNEE), nothing more is added
@@ -47,42 +47,47 @@ if [ -z "$waiting" ]; then
 	exit 0
 fi
 
-# What's waiting comes first, a package and its version to a line: GitHub's push
-# notification for a new issue shows the start of its body (a few lines), and promote.yml
-# reads the table, so no | in them.
-summary=$(while read -r pkg tver rver; do printf '%s %s\n' "$pkg" "$tver"; done <<< "$waiting")
-# What's new in each that publishes notes (news/<package>.news beside the pool, from commits' News: lines), newest first: those after the released version, up to the one in testing (for a package not released yet, its latest twelve). A package with no notes file (a kernel's headers, say) isn't listed.
+# What's waiting comes first: each package and its version on a line, with what's new in it straight under it (news/<package>.news beside the pool, commits' News: lines), newest first: those after the released version, up to the one in testing (for a package not released yet, its latest twelve). GitHub's push notification for a new issue shows the start of its body as plain text, a few lines, and a table there comes out as blank lines, so the notes come before the table. Packages that publish notes first, a paragraph each; those with no notes file (a kernel's headers, say) after them, a line each. No | in any of it: promote.yml reads the table.
 REPO=${APT_REPO_DIR:-apt-repo}
-news=$(while read -r pkg tver rver; do
-	[ -f "$REPO/news/$pkg.news" ] || continue
+notes_of() { # <package> <version in testing> <released version>
+	local nv note notes n
 	notes=$(while IFS=$'\t' read -r nv note; do
-		dpkg --compare-versions "$nv" le "$tver" || continue
-		[ "$rver" != none ] && dpkg --compare-versions "$nv" le "$rver" && break
-		printf -- '- %s\n' "${note//|//}"   # (no | to look like a row of the table, which promote.yml reads)
-	done < "$REPO/news/$pkg.news")
+		dpkg --compare-versions "$nv" le "$2" || continue
+		[ "$3" != none ] && dpkg --compare-versions "$nv" le "$3" && break
+		printf -- '- %s\n' "${note//|//}"
+	done < "$REPO/news/$1.news")
 	n=$(grep -c . <<< "$notes" || true)
-	printf '\n**%s %s**\n' "$pkg" "$tver"
 	if [ "$n" -eq 0 ]; then
 		echo "No news, just bug fixes and improvements."
 	else
 		head -n 12 <<< "$notes"
 		[ "$n" -le 12 ] || echo "- and $((n - 12)) more before these"
 	fi
-done <<< "$waiting")
-[ -n "$news" ] || news=$'\n'"No news, just bug fixes and improvements."
+}
+top=$(
+	sep=""
+	while read -r pkg tver rver; do
+		[ -f "$REPO/news/$pkg.news" ] || continue
+		printf '%s%s %s\n' "$sep" "${pkg//|//}" "${tver//|//}"
+		notes_of "$pkg" "$tver" "$rver"
+		sep=$'\n'
+	done <<< "$waiting"
+	while read -r pkg tver rver; do
+		[ -f "$REPO/news/$pkg.news" ] && continue
+		printf '%s%s %s\n' "$sep" "${pkg//|//}" "${tver//|//}"
+		sep=""
+	done <<< "$waiting"
+)
 # What to check, the same every time, if the repository says (testing-checks.md beside this script: the kernel's list)
 checks=""
 CHECKS="$(dirname "$0")/testing-checks.md"
 [ -s "$CHECKS" ] && checks=$'\n\n### What to check\n\n'"$(cat "$CHECKS")"
 
-body="${summary}
+body="${top}
 
 | Package | In testing | Released |
 |---|---|---|
-$(while read -r pkg tver rver; do printf '| %s | %s | %s |\n' "$pkg" "$tver" "$rver"; done <<< "$waiting")
-
-### What's new
-${news}${checks}
+$(while read -r pkg tver rver; do printf '| %s | %s | %s |\n' "$pkg" "$tver" "$rver"; done <<< "$waiting")${checks}
 
 Reply **ok** to release to every OpenFrame, or **no** to keep back."
 
