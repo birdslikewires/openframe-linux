@@ -49,11 +49,19 @@ jobs:
             echo "No tested image of kernel ${PROMOTED}: check.yml builds one to release instead, at its next run."
             exit 1
           fi
+          # Never an older image over a newer one. A revision of a kernel (6.18.65-3 after -2) gets no image of its own, so the newest image tested with its version can be older than one published since, by hand, from main: on 26 November 2026 that put back a 23 November image, with openframe-scripts' old epoch, over the first release's. Then the published image stays (units take the kernel from apt), and so does an image published by hand from a newer run.
+          cur=$(gh release view "v${PROMOTED}" --repo "$REPO" --json body --jq .body 2>/dev/null | sed -n 's/.*(build run \([0-9][0-9]*\)).*/\1/p' | head -1)
+          if [ -n "$cur" ] && [ "$id" -le "$cur" ]; then
+            echo "The image tested with kernel ${PROMOTED} (run $id) is no newer than the one published (run $cur), which stays."
+            echo "SKIP=yes" >> "$GITHUB_ENV"
+            exit 0
+          fi
           echo "Publishing run $id, the image tested with kernel ${PROMOTED}."
           echo "RUN_ID=$id" >> "$GITHUB_ENV"
 
       - name: Check the build
         id: run
+        if: env.SKIP != 'yes'
         run: |
           read -r name conclusion branch event sha < <(gh run view "$RUN_ID" --repo "$REPO" \
             --json workflowName,conclusion,headBranch,event,headSha \
@@ -71,6 +79,7 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
       - name: Download the image
+        if: env.SKIP != 'yes'
         run: |
           gh run download "$RUN_ID" --repo "$REPO" --name openframe-trixie --dir image
           cd image
@@ -80,6 +89,7 @@ jobs:
       # and the check workflow finds the release by that tag.
       - name: Name the image after its kernel
         id: image
+        if: env.SKIP != 'yes'
         run: |
           cd image
           img=$(ls *.img.gz)
@@ -111,6 +121,7 @@ jobs:
       # temporary names (.new), the old ones go, the new ones take their names, and the notes and
       # the tag follow. A failure part way leaves the old image, or both; the release stays.
       - name: Replace the release
+        if: env.SKIP != 'yes'
         env:
           TAG: ${{ steps.image.outputs.tag }}
           SHA: ${{ steps.run.outputs.sha }}
