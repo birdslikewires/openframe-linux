@@ -24,7 +24,8 @@ esac
 
 HOOK=$REAL
 TMP=""
-if [ ! -e /etc/fonts/fonts.conf ] && TMP=$(mktemp); then
+# (Whether fc-match is there, not fonts.conf: an app can bring libfontconfig1, and with it fontconfig-config's fonts.conf, without fontconfig's programs, and Debian's hook then fails on fc-match: every initrd build, kernel updates included. Found on the Cisco OF2, 2026-11-29.)
+if ! command -v fc-match > /dev/null 2>&1 && TMP=$(mktemp); then
 	sed -E -e '/^[[:space:]]*cp .*\/etc\/fonts\//s/$/ 2>\/dev\/null || true/' -e '/^[[:space:]]*fc-cache /s/$/ || true/' \
 		-e '/^[[:space:]]*[A-Z_]+=\$\(fc-match /s/$/ || true/' "$REAL" > "$TMP"
 	if [ $(($(grep -c '|| true$' "$TMP") - $(grep -c '|| true$' "$REAL"))) -eq 5 ] && chmod 755 "$TMP"; then
