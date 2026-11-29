@@ -1,24 +1,24 @@
 Architectures: all i386
 Codename: trixie
 Components: main
-Date: Sun, 29 Nov 2026 00:19:07 +0000
+Date: Sun, 29 Nov 2026 00:42:44 +0000
 Description: OpenFrame Linux packages
 Label: OpenFrame Linux
 Origin: OpenFrame
 Suite: trixie
 MD5Sum:
- 05c7188221183c3a5b516c2860bada3e             1491 Release
+ 81675ec2e8ca7bfbf1357c49f13a3dff             1491 Release
  4347abcf480a3494423a08c0d06ad17f             4327 main/binary-i386/Packages
- 5b4784e81ba06e44da8d5adb1b08e70f             1910 main/binary-i386/Packages.gz
+ fa2c003e49bbf91d787b1dca1a028f3f             1910 main/binary-i386/Packages.gz
 SHA1:
- 811995c58b0a0752aacbe7c2d0e5d230794bef05             1491 Release
+ bea4b2bfba411936edf34d4f3758038c2ec82f56             1491 Release
  aa2de076c692b604dd36941ede145dc37afe39de             4327 main/binary-i386/Packages
- 24b51155c8c91e4c50ab962d4bd9e14176757d7f             1910 main/binary-i386/Packages.gz
+ 73bc76cce88ce35b1cf973fb7d032f524295dec1             1910 main/binary-i386/Packages.gz
 SHA256:
- 218d5ae56423f147b3ed94f88cc3cd2aeefa8cea8451a95b4728b4e1a07eebbb             1491 Release
+ 106158d5674864f350b952d47fa2f3954732403c764f43619cf9eb3f20278a61             1491 Release
  c246690414570d690f7011bb8ccf6b313c98b779e6f3b8a7a9baee5b28ff90a8             4327 main/binary-i386/Packages
- 3fb35418e875cb08f9fa01fe60ccf0edb1fe2c54756294a7c2f9471237387af3             1910 main/binary-i386/Packages.gz
+ d92feb9597964b38861f74144329cec3bf4995095cd813980c682199b25d38ca             1910 main/binary-i386/Packages.gz
 SHA512:
- 2d9c4275c6e74392fc29e53510a173ab098af0b5ac2354ace74a1c0ca8783bdae3d25bb38bee1696f4911d055060f8f7b16c7531243a3fa11107a063a6fd24b3             1491 Release
+ c6356c5c9b761fe66cc0aedf409c355be2cb078bc3c9a0e6f2feb0e9ec7c42384bd4383b1dfe2823d5a47b12941da74bfa0b59da36803a6cc2087a8eb0e6ce17             1491 Release
  83e5bafdcec08671beb6874ef5b19fcf3d04ee2c612fcca54b9669c859b43c8e1fa67b9fc3f0cab0e2ce87d71a3f41b10295bcf24eebb1fefb14d466a51deb26             4327 main/binary-i386/Packages
- e82ddf60651ba5058ba964e66166a58eac0407d8f335fbe4b617931298e1a1be47f5d8027ce6fe1efa91b185004603027c06be36042816f2a5f403025cac0b81             1910 main/binary-i386/Packages.gz
+ 630e21014c87fa6b5085e0360d1fd54f8b00081183f8aafa48450d1eba562beefdd413fe7d6dfba6a15192ec9fef89322997f4fdcb393dfbba5b00fb2cc30173             1910 main/binary-i386/Packages.gz
