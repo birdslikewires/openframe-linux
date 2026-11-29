@@ -1,3 +1,4 @@
+26.11.186	An update that rebuilds the start-up files, such as a new kernel, no longer fails on an OpenFrame where an app has brought in font libraries.
 26.11.181	Music on a USB drive or a network share can now be played by services that run on the OpenFrame, such as a music server.
 26.11.178	Updates are quicker to check for and install.
 26.11.177	The screen no longer flashes white when it turns back on, or between the two birds as the OpenFrame starts.
