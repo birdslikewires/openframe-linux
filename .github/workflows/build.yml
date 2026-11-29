@@ -234,7 +234,7 @@ jobs:
           gh release create "${{ steps.kernel.outputs.version }}" \
             --repo ${{ github.repository }} \
             --title "OpenFrame Trixie ${{ steps.kernel.outputs.version }}" \
-            --notes "Debian Trixie image built with kernel ${{ steps.kernel.outputs.version }}." \
+            --notes "Debian Trixie image built with kernel ${{ steps.kernel.outputs.version }}, from $(echo "${GITHUB_SHA}" | cut -c1-7) (build run ${{ github.run_id }})." \
             *.img.gz *.md5
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

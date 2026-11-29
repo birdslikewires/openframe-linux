@@ -50,11 +50,17 @@ jobs:
             exit 1
           fi
           # Never an older image over a newer one. A revision of a kernel (6.18.65-3 after -2) gets no image of its own, so the newest image tested with its version can be older than one published since, by hand, from main: on 26 November 2026 that put back a 23 November image, with openframe-scripts' old epoch, over the first release's. Then the published image stays (units take the kernel from apt), and so does an image published by hand from a newer run.
-          cur=$(gh release view "v${PROMOTED}" --repo "$REPO" --json body --jq .body 2>/dev/null | sed -n 's/.*(build run \([0-9][0-9]*\)).*/\1/p' | head -1)
-          if [ -n "$cur" ] && [ "$id" -le "$cur" ]; then
-            echo "The image tested with kernel ${PROMOTED} (run $id) is no newer than the one published (run $cur), which stays."
-            echo "SKIP=yes" >> "$GITHUB_ENV"
-            exit 0
+          # It fails closed: a release that can't be read stops this, and one that names no build run (an image released by build.yml before its notes named one) stays; only no release at all (a new kernel's) lets the tested image go without comparing.
+          if body=$(gh release view "v${PROMOTED}" --repo "$REPO" --json body --jq .body 2>&1); then
+            cur=$(printf '%s\n' "$body" | sed -n 's/.*(build run \([0-9][0-9]*\)).*/\1/p' | head -1)
+            if [ -z "$cur" ] || [ "$id" -le "$cur" ]; then
+              echo "The image tested with kernel ${PROMOTED} (run $id) is no newer than the one published (run ${cur:-not named}), which stays."
+              echo "SKIP=yes" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          elif ! grep -qi "not found" <<< "$body"; then
+            echo "Couldn't read the release for v${PROMOTED}: $body"
+            exit 1
           fi
           echo "Publishing run $id, the image tested with kernel ${PROMOTED}."
           echo "RUN_ID=$id" >> "$GITHUB_ENV"
