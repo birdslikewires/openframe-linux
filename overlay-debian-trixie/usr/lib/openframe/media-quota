@@ -10,7 +10,7 @@ import ctypes, errno, os, sys
 PRJQUOTA = 2
 Q_GETQUOTA, Q_SETQUOTA = 0x800007, 0x800008
 Q_XQUOTAON = (ord('X') << 8) + 1
-FS_QUOTA_PDQ_ENFD = 0x0040
+FS_QUOTA_PDQ_ENFD = 1 << 5   # (linux/dqblk_xfs.h: ACCT and ENFD for user, group, project, in that order from bit 0)
 QIF_BLIMITS = 1
 
 
