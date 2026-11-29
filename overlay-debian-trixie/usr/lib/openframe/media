@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+## media v26.11.1 (29th November 2026)
+##  The OpenFrame's own storage for owners' files: /media/internal, on the internal memory. (USB drives and network shares are elsewhere, under /media/music: music-mount.)
+##
+##    media boot    at every start (of-media.service): makes /media/internal; on a unit that kept the stock system's data partition (a remote install from the OpenPeak system, marked in /var/lib/openframe-media/stock), mounts that partition and shows its files in /media/internal; otherwise switches on the folder's quota and sets its limit
+##    media merge   once the system has started well, with its firmware up to date (of-media-merge.timer, three minutes after a start): the stock data partition's files are copied into /media/internal if they fit with MARGIN to spare, checked, then the partition is removed and the root grown over it (of-expand). If they don't fit, the partition stays as /media/internal's home, so nothing is lost; it's tried again at each start, in case room has been made
+##    media limit   /media/internal's quota: what it holds plus the filesystem's free space, less MARGIN, so it can never fill the disk the system needs for its updates; what anything sees as the folder's size (df, statfs) is that limit (of-media-limit.timer, every 5 minutes, and after every apt run: 52openframe-media)
+##    media status  what's where, for people and Settings
+##
+##  The quota is an ext4 project quota (project MEDIAPROJ, on the folder and everything in it), so the root filesystem needs the project and quota features, which images built with a kernel that has quotas get (of-imgcreate); on one without, there's no limit. Root isn't held to quotas, so whatever writes media must run as another user (apps do: each is its own); the folder belongs to the group media, which can write to it.
+##
+##  The stock data partition was the OpenPeak system's /media (from 549 MiB to the end of an OpenFrame 1's internal memory), where it put files copied from a USB stick, in its folder media; it had no way to copy them off again, so they may exist nowhere else. A remote install keeps it, as the third partition (see openframe-server's packages/remote-install), and leaves the mark.
+
+MEDIA=/media/internal
+STATE=/var/lib/openframe-media
+MARK=$STATE/stock
+STOCKMNT=/run/openframe-media/stock
+MEDIAPROJ=4242
+MARGIN=$((256 * 1024))   # KiB kept free for the system: updates, the kernel kept to fall back on, logs
+COPYSLACK=$((32 * 1024)) # KiB left free while the stock files are copied in, before the partition they came from is added
+QUOTA=/usr/lib/openframe/media-quota
+LOCK=/run/openframe-media.lock
+
+say() { echo "media: $*"; }
+kv() { sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -1; }
+kv_set() {
+	local f="$1" k="$2" v="$3"
+	{ grep -v "^$k=" "$f" 2>/dev/null; echo "$k=$v"; } > "$f.new" && sync && mv -f "$f.new" "$f" && sync
+}
+
+ROOTDEV=$(findmnt -n -o SOURCE /)
+DISK=/dev/$(lsblk -n -o PKNAME "$ROOTDEV" 2>/dev/null | head -1)
+part() { [[ "$DISK" == *[0-9] ]] && echo "${DISK}p$1" || echo "$DISK$1"; }
+
+folder() {
+	getent group media > /dev/null || groupadd -r media
+	mkdir -p "$MEDIA"
+	chown root:media "$MEDIA"
+	chmod 2775 "$MEDIA"
+}
+
+# The stock data partition, if this unit kept one and it's what the mark says: where an OpenFrame 1's was (sectors 1125248 to the end), an ext2/3/4 filesystem with the OpenPeak system's folders. Prints its device.
+stock_part() {
+	local p n s
+	[ -f "$MARK" ] || return 1
+	[ "$(kv "$MARK" state)" = merged ] && return 1
+	n=$(kv "$MARK" partition)
+	[[ "$n" =~ ^[0-9]$ ]] || return 1
+	p=$(part "$n")
+	[ -b "$p" ] || return 1
+	s=$(cat "/sys/class/block/${p##*/}/start" 2>/dev/null)
+	[ "$s" = 1125248 ] || { say "partition $n isn't where the stock data partition was (sector $s): leaving it alone."; return 1; }
+	[[ "$(blkid -o value -s TYPE "$p" 2>/dev/null)" == ext[234] ]] || { say "partition $n isn't an ext filesystem: leaving it alone."; return 1; }
+	echo "$p"
+}
+
+# The stock partition mounted (read-write: until it's merged, it's where the owner's files live), and its files shown in /media/internal.
+stock_show() {
+	local p="$1"
+	mkdir -p "$STOCKMNT"
+	mountpoint -q "$STOCKMNT" || mount -o noatime "$p" "$STOCKMNT" || return 1
+	mkdir -p "$STOCKMNT/media"
+	mountpoint -q "$MEDIA" || mount --bind "$STOCKMNT/media" "$MEDIA"
+}
+
+quota_ready() {
+	[ -x "$QUOTA" ] && command -v python3 > /dev/null || return 1
+	tune2fs -l "$ROOTDEV" 2>/dev/null | grep -i "^Filesystem features:" | grep -qw project &&
+		tune2fs -l "$ROOTDEV" 2>/dev/null | grep -i "^Filesystem features:" | grep -qw quota
+}
+
+limit() {
+	local used avail lim
+	mountpoint -q "$MEDIA" && return 0   # the stock partition: a filesystem of its own, which can't fill the root
+	quota_ready || return 0
+	# The folder and everything in it in the project (new files inherit it: +P).
+	[ "$(lsattr -pd "$MEDIA" 2>/dev/null | awk '{ print $1 }')" = "$MEDIAPROJ" ] || chattr -R -p "$MEDIAPROJ" +P "$MEDIA" 2>/dev/null
+	python3 -I "$QUOTA" on "$ROOTDEV" 2>/dev/null
+	used=$(python3 -I "$QUOTA" used "$ROOTDEV" "$MEDIAPROJ") || return 1
+	avail=$(df --output=avail -k / | tail -1 | tr -d ' ')
+	lim=$(( used + (avail > MARGIN ? avail - MARGIN : 0) ))
+	python3 -I "$QUOTA" set "$ROOTDEV" "$MEDIAPROJ" "$lim"
+}
+
+boot() {
+	local p
+	folder
+	if p=$(stock_part); then
+		stock_show "$p" && say "the stock data partition's files are in $MEDIA (until they're merged)."
+	else
+		limit
+	fi
+}
+
+# Is folder $1's content the same as folder $2's (names, sizes, contents)?
+same_tree() { diff -rq --no-dereference "$1" "$2" > /dev/null 2>&1; }
+
+merge() {
+	local p state used avail dest
+	[ -f "$MARK" ] || return 0
+	[ -e /var/lib/openframe-firmware/pending ] && { say "the firmware update first."; return 0; }
+	p=$(stock_part) || return 0
+	state=$(kv "$MARK" state)
+	if [ -z "$state" ] || [ "$state" = kept ]; then
+		stock_show "$p" || return 1
+		# What the files take here (4 KiB blocks; the stock partition's are 1 KiB), against what's free now (the copy has to fit before the partition is added) and once the partition's added (the margin must hold after).
+		used=$(find "$STOCKMNT/media" -xdev \( -type f -printf "%s\n" \) -o \( -type d -printf "4096\n" \) | awk '{ k += int(($1 + 4095) / 4096) * 4 } END { print k + 0 }')
+		avail=$(df --output=avail -k / | tail -1 | tr -d ' ')
+		gain=$(( $(blockdev --getsize64 "$p") / 1024 ))
+		if (( used + COPYSLACK > avail || used + MARGIN > avail + gain )); then
+			kv_set "$MARK" state kept
+			say "the stock data partition's files need ${used} KiB here, with ${avail} KiB free now and $((avail + gain)) KiB once merged: too much to merge and keep room for updates, so it stays as $MEDIA's home."
+			return 0
+		fi
+		# Copied beside where they'll go (the folder under the bind mount, on the root), checked, then moved in. Anything already in the folder there (made before this ran) is left; the stock files go in a folder of their own only if a name would clash.
+		umount "$MEDIA"
+		folder
+		rm -rf "$MEDIA/.merging"
+		mkdir -p "$MEDIA/.merging"
+		if ! cp -a "$STOCKMNT/media/." "$MEDIA/.merging/" || ! same_tree "$STOCKMNT/media" "$MEDIA/.merging"; then
+			rm -rf "$MEDIA/.merging"
+			stock_show "$p"
+			say "copying the stock data partition's files didn't check out: it stays, and this is tried again next start."
+			return 1
+		fi
+		dest="$MEDIA"
+		for f in "$MEDIA/.merging/"* "$MEDIA/.merging/".[!.]*; do
+			[ -e "$f" ] || continue
+			[ -e "$MEDIA/${f##*/}" ] && { dest="$MEDIA/From the OpenPeak system"; break; }
+		done
+		mkdir -p "$dest"
+		for f in "$MEDIA/.merging/"* "$MEDIA/.merging/".[!.]*; do
+			[ -e "$f" ] && mv "$f" "$dest/"
+		done
+		rmdir "$MEDIA/.merging"
+		chgrp -R media "$MEDIA" 2>/dev/null
+		sync
+		kv_set "$MARK" state copied
+		state=copied
+	fi
+	if [ "$state" = copied ]; then
+		mountpoint -q "$MEDIA" && umount "$MEDIA"
+		mountpoint -q "$STOCKMNT" && umount "$STOCKMNT"
+		# The partition out of the table (the disk is in use, so the kernel's told of that partition alone), then the root grown over it.
+		sync
+		sfdisk --delete --no-reread -q "$DISK" "$(kv "$MARK" partition)" > /dev/null 2>&1 || { say "the stock data partition couldn't be removed from the table."; return 1; }
+		partx -d --nr "$(kv "$MARK" partition)" "$DISK" 2>/dev/null
+		kv_set "$MARK" state removed
+		state=removed
+	fi
+	if [ "$state" = removed ]; then
+		/usr/local/sbin/of-expand > /dev/null || { say "growing the root over the stock data partition failed: it's tried again next start."; return 1; }
+		kv_set "$MARK" state merged
+		kv_set "$MARK" merged "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+		say "the stock data partition's files are in $MEDIA, and the root has grown over it."
+		limit
+	fi
+}
+
+status() {
+	local p
+	echo "folder: $MEDIA"
+	if [ -f "$MARK" ]; then echo "stock data partition: $(kv "$MARK" state)"; [ "$(kv "$MARK" state)" = merged ] || { p=$(stock_part) && echo "  on $p"; }; fi
+	if mountpoint -q "$MEDIA"; then
+		echo "on: the stock data partition"
+	elif quota_ready; then
+		echo "limit: $(python3 -I "$QUOTA" limit "$ROOTDEV" "$MEDIAPROJ" 2>/dev/null) KiB, used: $(python3 -I "$QUOTA" used "$ROOTDEV" "$MEDIAPROJ" 2>/dev/null) KiB, margin: $MARGIN KiB"
+	else
+		echo "limit: none (the root filesystem has no project quotas)"
+	fi
+	df -h "$MEDIA" | tail -1
+}
+
+[ "$(id -u)" = 0 ] || [ "$1" = status ] || { echo "media: run as root"; exit 1; }
+exec 9> "$LOCK"; flock 9
+case "${1:-}" in
+	boot) boot ;;
+	merge) merge ;;
+	limit) limit ;;
+	status) status ;;
+	*) echo "usage: media boot|merge|limit|status"; exit 2 ;;
+esac

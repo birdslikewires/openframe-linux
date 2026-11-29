@@ -1,0 +1,67 @@
+#!/usr/bin/python3 -I
+# media-quota: ext4 project quotas for /usr/lib/openframe/media, through quotactl(2) itself (rather than the quota package, which would bring LDAP, Kerberos and RPC libraries for this).
+#
+#   media-quota on <device>                     enforce project quotas (they're counted from mount; limits need this)
+#   media-quota used <device> <project>         KiB the project holds
+#   media-quota limit <device> <project>        its hard limit, KiB (0: none)
+#   media-quota set <device> <project> <KiB>    set its hard limit
+import ctypes, errno, os, sys
+
+PRJQUOTA = 2
+Q_GETQUOTA, Q_SETQUOTA = 0x800007, 0x800008
+Q_XQUOTAON = (ord('X') << 8) + 1
+FS_QUOTA_PDQ_ENFD = 0x0040
+QIF_BLIMITS = 1
+
+
+def qcmd(cmd, kind):
+    return (cmd << 8) | (kind & 0xff)
+
+
+class Dqblk(ctypes.Structure):
+    # struct if_dqblk (linux/quota.h): limits in 1 KiB blocks, space in bytes
+    _fields_ = [("bhardlimit", ctypes.c_uint64), ("bsoftlimit", ctypes.c_uint64), ("curspace", ctypes.c_uint64),
+                ("ihardlimit", ctypes.c_uint64), ("isoftlimit", ctypes.c_uint64), ("curinodes", ctypes.c_uint64),
+                ("btime", ctypes.c_uint64), ("itime", ctypes.c_uint64), ("valid", ctypes.c_uint32)]
+
+
+libc = ctypes.CDLL(None, use_errno=True)
+libc.quotactl.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p]
+
+
+def quotactl(cmd, dev, qid, addr):
+    if libc.quotactl(cmd, dev.encode(), qid, addr) != 0:
+        e = ctypes.get_errno()
+        raise OSError(e, os.strerror(e))
+
+
+def get(dev, proj):
+    d = Dqblk()
+    quotactl(qcmd(Q_GETQUOTA, PRJQUOTA), dev, proj, ctypes.byref(d))
+    return d
+
+
+def main(a):
+    if len(a) >= 2 and a[0] == "on":
+        flags = ctypes.c_uint(FS_QUOTA_PDQ_ENFD)
+        try:
+            quotactl(qcmd(Q_XQUOTAON, PRJQUOTA), a[1], 0, ctypes.byref(flags))
+        except OSError as e:
+            if e.errno not in (errno.EEXIST, errno.EBUSY):   # already on
+                raise
+    elif len(a) == 3 and a[0] == "used":
+        print(get(a[1], int(a[2])).curspace // 1024)
+    elif len(a) == 3 and a[0] == "limit":
+        print(get(a[1], int(a[2])).bhardlimit)
+    elif len(a) == 4 and a[0] == "set":
+        d = get(a[1], int(a[2]))
+        d.bhardlimit, d.bsoftlimit, d.valid = int(a[3]), 0, QIF_BLIMITS
+        quotactl(qcmd(Q_SETQUOTA, PRJQUOTA), a[1], int(a[2]), ctypes.byref(d))
+    else:
+        sys.exit(__doc__ or "usage: media-quota on|used|limit|set ...")
+
+
+try:
+    main(sys.argv[1:])
+except OSError as e:
+    sys.exit("media-quota: %s" % e)

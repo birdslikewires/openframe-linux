@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## of-expand v26.11.9 (19th November 2026)
+## of-expand v26.11.10 (29th November 2026)
 ##  Expands the root partition and filesystem to fill the drive. On ext4 the
 ##  filesystem grows in about a second (the new inode tables are filled in later,
 ##  in the background), so there's no message on screen.
@@ -23,7 +23,7 @@ fi
 
 ROOTDEV=$(findmnt -n -o SOURCE /)
 ROOTPARTNO="${ROOTDEV: -1}"
-[[ "$ROOTDEV" =~ "mmc" ]] && DISKDEV="${ROOTDEV::-2}" || DISKDEV="${ROOTDEV::-1}"
+[[ "$ROOTDEV" =~ (mmc|loop|nvme) ]] && DISKDEV="${ROOTDEV::-2}" || DISKDEV="${ROOTDEV::-1}"   # (mmcblk0p2, loop0p2: the partition after a p)
 
 echo "Root is on $ROOTDEV (disk: $DISKDEV, partition: $ROOTPARTNO)."
 

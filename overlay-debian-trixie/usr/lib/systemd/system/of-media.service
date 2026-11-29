@@ -1,0 +1,13 @@
+# The OpenFrame's own storage for owners' files, /media/internal, at every start: the folder, and its quota's limit, or the stock data partition's files there on a unit that kept it (/usr/lib/openframe/media).
+[Unit]
+Description=Set up the internal media folder
+After=local-fs.target
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/openframe/media boot
+
+[Install]
+WantedBy=multi-user.target

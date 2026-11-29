@@ -46,6 +46,7 @@ REGDBMARKER="/var/lib/openframe-scripts/regdb-upstream-default"
 UPDATESMARKER="/var/lib/openframe-scripts/auto-updates-default"
 TESTSETTINGSMARKER="/var/lib/openframe-scripts/test-settings-default"
 MUSICMARKER="/var/lib/openframe-scripts/music-default"
+MEDIAMARKER="/var/lib/openframe-scripts/media-default"
 UPDATETIMEMARKER="/var/lib/openframe-scripts/update-time-default"
 NAMEMARKER="/var/lib/openframe-scripts/name-default"
 AUDIOMARKER="/var/lib/openframe-scripts/audio-default"
@@ -404,6 +405,14 @@ case "$1" in
 			fi
 			mkdir -p "${MUSICMARKER%/*}"
 			touch "$MUSICMARKER"
+		fi
+
+		# Once per system: the OpenFrame's own storage for owners' files, /media/internal (/usr/lib/openframe/media): set up at every start, its quota's limit kept up to date every 5 minutes (and after apt runs), and, on a unit installed remotely from the OpenPeak system, its old data partition merged in once the system has started well.
+		if [ ! -e "$MEDIAMARKER" ]; then
+			systemctl enable --quiet of-media.service of-media-limit.timer of-media-merge.timer 2>/dev/null || true
+			in_chroot || systemctl start of-media.service of-media-limit.timer 2>/dev/null || true
+			mkdir -p "${MEDIAMARKER%/*}"
+			touch "$MEDIAMARKER"
 		fi
 
 		# Once per system: automatic updates (of-update, through unattended-upgrades): at the

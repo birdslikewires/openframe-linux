@@ -1,0 +1,2 @@
+// OpenFrame: after apt has changed what's on the disk, /media/internal's limit follows the free space (/usr/lib/openframe/media), so owners' files can never leave too little for the next update.
+DPkg::Post-Invoke { "if [ -x /usr/lib/openframe/media ]; then /usr/lib/openframe/media limit > /dev/null 2>&1 || true; fi"; };

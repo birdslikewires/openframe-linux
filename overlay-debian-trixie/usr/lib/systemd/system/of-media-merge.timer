@@ -1,0 +1,9 @@
+# Three minutes after each start, once the system has shown it starts well (of-media-merge.service).
+[Unit]
+Description=Merge the stock data partition once the system has started well
+
+[Timer]
+OnBootSec=3min
+
+[Install]
+WantedBy=timers.target

@@ -320,6 +320,9 @@ bldloc_unmounted() {
 cleanup() {
 	trap '' INT
 	sleep 5
+	# Project quotas, for /media/internal (of-media keeps it from filling the disk): switched on in the finished root filesystem, unmounted, and only if the image's kernel has quotas, as a kernel without them won't mount a filesystem with the quota feature writable. (Only at the end of a build, not an interrupted one.)
+	local QUOTAS=0
+	[ -n "${1:-}" ] && [[ "$FS" == ext4 ]] && grep -qsx "CONFIG_QUOTA=y" $MP/boot/config-* && QUOTAS=1
 	umount $MP/boot
 	if [[ "$OVERLAY" != "" ]] && [[ "$KERNELDIR" != "" ]]; then
 		umount $BLDLOC/mnt
@@ -330,6 +333,11 @@ cleanup() {
 		umount $BLDLOC/dev
 	fi
 	umount $MP
+	if [ $QUOTAS = 1 ]; then
+		echo "Switching on project quotas in the root filesystem."
+		tune2fs -O project,quota -Q prjquota $ROOTLOOP > /dev/null && e2fsck -f -n $ROOTLOOP > /dev/null ||
+			die "couldn't switch on project quotas in the root filesystem."
+	fi
 	rmdir $MP
 	loop_delete 0 2>/dev/null
 	loop_delete 1 2>/dev/null

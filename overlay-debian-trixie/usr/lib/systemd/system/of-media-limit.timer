@@ -1,0 +1,10 @@
+# Every 5 minutes (and after every apt run: 52openframe-media), as the system's own use of the disk changes.
+[Unit]
+Description=Keep the internal media folder's limit up to date
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target

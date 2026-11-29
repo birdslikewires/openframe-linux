@@ -1,0 +1,8 @@
+# /media/internal's quota kept to what it holds plus the free space, less a margin for the system (/usr/lib/openframe/media).
+[Unit]
+Description=Keep the internal media folder's limit up to date
+After=of-media.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/openframe/media limit

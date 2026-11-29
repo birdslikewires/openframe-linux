@@ -1,0 +1,12 @@
+# A unit installed remotely from the OpenPeak system kept its data partition: its files are moved into /media/internal and the root grown over it, once the system has started well (of-media-merge.timer) with its firmware up to date (/usr/lib/openframe/media).
+[Unit]
+Description=Merge the stock data partition into the internal media folder
+ConditionPathExists=/var/lib/openframe-media/stock
+ConditionPathExists=!/var/lib/openframe-firmware/pending
+After=of-media.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/openframe/media merge
+Nice=10
+IOSchedulingClass=idle
