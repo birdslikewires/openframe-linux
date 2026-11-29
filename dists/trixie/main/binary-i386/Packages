@@ -42,31 +42,31 @@ Description: OpenFrame's sample rate converter for ALSA
  mixer, say), in place of ALSA's own linear converter.
 
 Package: openframe-scripts
-Version: 26.11.184
+Version: 26.11.185
 Architecture: all
 Maintainer: OpenFrame <andy@dvsn.net>
 Depends: bash, dosfstools, e2fsprogs, yq, python3-apt, unattended-upgrades, openframe-resampler, cifs-utils, dbus-broker
-Filename: pool/trixie/openframe-scripts_26.11.184_all.deb
-Size: 328916
-MD5sum: a3f198caf60c2aee93fa60a26b68b050
-SHA1: cdaa08c49a5bb5f4abde16df9c4e996aebe217e1
-SHA256: 029d3d5436b13c9950ab386dedc70d86d2b9f4e99760571dc12aa11695919053
+Filename: pool/trixie/openframe-scripts_26.11.185_all.deb
+Size: 333080
+MD5sum: 67f9063860fef60fff6106c5e9655826
+SHA1: 8e5a7cfc69b39ee950b60f27fe18f6530e0b6890
+SHA256: b472553ee758065a3096b319125c6630118ddd0813ab7cc36b1ccda3a0168722
 Section: admin
 Priority: optional
 Description: OpenFrame management scripts
  Scripts for managing OpenFrame devices.
 
 Package: openframe-sprite
-Version: 26.11.173
+Version: 26.11.179
 Architecture: i386
 Maintainer: OpenFrame Project <noreply@openbeak.net>
-Installed-Size: 7820
+Installed-Size: 7828
 Depends: libasound2t64 (>= 1.0.16), libbsd0 (>= 0.7.0), libc6 (>= 2.38), libdisplay-info2 (>= 0.2.0), libdrm2 (>= 2.4.119), libinput10 (>= 1.26.0), libjpeg62-turbo (>= 1.3.1), libliftoff0 (>= 0.4.1), libmd0 (>= 0.0.0), libpixman-1-0 (>= 0.30.0), libpng16-16t64 (>= 1.6.46), libseat1 (>= 0.5.0), libudev1 (>= 183), libwayland-client0 (>= 1.20.0), libwayland-server0 (>= 1.22.0), libxau6 (>= 1:1.0.11), libxcb-composite0, libxcb-errors0 (>= 1.0.1), libxcb-ewmh2 (>= 0.4.2), libxcb-icccm4 (>= 0.4.2), libxcb-render0, libxcb-res0 (>= 1.10), libxcb-xfixes0 (>= 1.15), libxcb1, libxcvt0 (>= 0.1.0), libxdmcp6, libxfont2 (>= 1:2.0.1), libxkbcommon0 (>= 0.5.0), libxshmfence1, x11-xkb-utils, xkb-data, libx11-6, libxext6, libxcursor1, libxfixes3, libxi6, libxrandr2, libxss1, libasound2t64, openframe-scripts (>= 26.11.180), curl, iproute2
-Filename: pool/trixie/openframe-sprite_26.11.173_i386.deb
-Size: 2527516
-MD5sum: ee7e024aac90f32177412ce24f1fe9aa
-SHA1: 0c7d45fcf44a4d23afc1780706c66fa0d1d18d6c
-SHA256: bdac3fe8d6fda2cdd753d0081a1bb7e664a7131283c78ce6d38489a2109f6926
+Filename: pool/trixie/openframe-sprite_26.11.179_i386.deb
+Size: 2529864
+MD5sum: db5485b9e8b33da34ddc85ae1d1d21c6
+SHA1: df71c0789fdfb4d94fda1297b9b8cc0ef3ddecab
+SHA256: d0531b26c799754fd177ec32380d5cf0888a3f9cdc6e8f2844697ec8adf5cb06
 Section: x11
 Priority: optional
 Homepage: https://github.com/birdslikewires/openframe-sprite
