@@ -5,4 +5,5 @@ uas
 # A USB keyboard for the initrd's rescue shell:
 usbhid
 hid-generic
-# A boot splash (plymouth) from the initrd would also need gma500_gfx here.
+# The display driver, so a start that uses the initrd (rare: the first start on the internal memory, or a kernel without the drivers it needs built in) has the panel at 60 Hz and the boot splash in the initrd draws the bird. Without it, on firmware that isn't ours yet (a unit installed from the OpenPeak system over the network), Plymouth fell back to its text splash, three dots off to one side, at the firmware's own resolution and refresh rate (29 November 2026).
+gma500_gfx
