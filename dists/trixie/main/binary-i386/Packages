@@ -42,15 +42,15 @@ Description: OpenFrame's sample rate converter for ALSA
  mixer, say), in place of ALSA's own linear converter.
 
 Package: openframe-scripts
-Version: 26.11.189
+Version: 26.11.190
 Architecture: all
 Maintainer: OpenFrame <andy@dvsn.net>
 Depends: bash, dosfstools, e2fsprogs, yq, python3-apt, unattended-upgrades, openframe-resampler, cifs-utils, dbus-broker
-Filename: pool/trixie/openframe-scripts_26.11.189_all.deb
-Size: 333474
-MD5sum: 6f9e142705337c315543500866690fc4
-SHA1: 171576322b63236ba90f4f5ac058d0d57a4b41c6
-SHA256: c7df06ff4c362abf5a3a2b77f428f4beb759e59a73a588c6547660026d4c1cc8
+Filename: pool/trixie/openframe-scripts_26.11.190_all.deb
+Size: 333504
+MD5sum: aa467dacef3e9ef5c480c31e8724ab85
+SHA1: 3088629814cadbfa20f852e3b42d6e7bcfe9dc18
+SHA256: ae4fba71b7beb03d65acb1581304acf5b2cbd41ed97cc8cdc9fda90c878612b0
 Section: admin
 Priority: optional
 Description: OpenFrame management scripts
