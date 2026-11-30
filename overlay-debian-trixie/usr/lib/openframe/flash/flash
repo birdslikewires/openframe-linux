@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## flash v26.11.25 (25th November 2026)
+## flash v26.11.26 (30th November 2026)
 ##  Installs this system onto an OpenFrame's internal memory (MMC), with the firmware
 ##  brought up to date, after backing up what the unit had. Run as 'of-flash boot' by
 ##  of-flash.service at every boot, and 'of-flash flash|backup|status|clean' by hand.
@@ -396,9 +396,9 @@ phase() {
 	OUT=$(band "$B_BLU" "$(kv "$BUNDLEINFO" name)")
 	OUT+=$(at $R_INTRO 4 "Installing a new system onto this OpenFrame's internal memory." "$C_WHT" 1)
 	if [ "$P_ID" = "fwupdate" ]; then
-		OUT+=$(at $((R_INTRO + 1)) 4 "Please don't switch it off or unplug it: its firmware is being written." "$C_YEL" 1)
+		OUT+=$(at $((R_INTRO + 1)) 4 "Writing the new firmware now. Please don't power off!" "$C_YEL" 1)
 	else
-		OUT+=$(at $((R_INTRO + 1)) 4 "Please leave it switched on, with the stick in." "$C_YEL" 1)
+		OUT+=$(at $((R_INTRO + 1)) 4 "Please don't power off or remove the stick!" "$C_YEL" 1)
 	fi
 	for i in "${!STEPS[@]}"; do
 		R=$(step_row $i)
@@ -498,7 +498,7 @@ message() {
 screen_done() {
 	message "$B_GRN" "Done" "${C_LGN}√  ${C_WHT}The new system is installed on the internal memory." "" \
 		"${C_GRY}Backups:  $(backups_at "$1")" "" \
-		"Remove the stick once the OpenFrame has switched off."
+		"Remove the stick once the OpenFrame has powered off."
 }
 
 # Already installed: $1 the unit's folder from then (its name starts with when).
@@ -510,13 +510,13 @@ screen_already() {
 	if [ "$BACKUPDIR" = "$BACKUPMNT" ]; then
 		message "$B_BRN" "Already installed" "This OpenFrame was installed from this stick$WHEN." "" \
 			"${C_GRY}Backups:  $(backups_at "$1")" "" \
-			"Remove the stick and it starts its own system." "" \
-			"To install it again, set flash=again in the stick's settings/flash.txt."
+			"Remove the stick to start the new system." "" \
+			"To install again, set flash=again in the stick's settings/flash.txt."
 	else
 		message "$B_BRN" "Already installed" "This OpenFrame was installed from this stick$WHEN." "" \
 			"${C_GRY}Backups:  $(backups_at "$1")" "" \
-			"To install it again, set flash=again in the stick's settings/flash.txt; to start" \
-			"this stick's own system without this message, set flash=no."
+			"To install again, set flash=again in the stick's settings/flash.txt." \
+			"To start the stick's own system without this message, set flash=no."
 	fi
 }
 
@@ -525,7 +525,7 @@ screen_stopped() {
 	message "$B_RED" "Stopped" "The install has stopped:" "" "$C_LRD$1" "" \
 		"$C_GRY$2" "" \
 		"${C_GRY}$(details_at)" "" \
-		"${C_YEL}You can switch off now."
+		"${C_YEL}You can power off now."
 }
 
 # Counts down $1 seconds on the panel's current line: "$2 in N seconds." ($2 e.g.
@@ -670,7 +670,7 @@ kv_set() {
 	rm -f "$T"
 	log "couldn't record $2=$3 in $F"
 	[ "$2" = "state" ] && fail "The stick couldn't record how the install is going: it may be full or failing." \
-		"Leave the stick in: the next start carries on from the last step it recorded."
+		"Leave the stick in and we'll carry on from the last recorded step at the next start."
 	return 1
 }
 
@@ -908,7 +908,7 @@ backup() {
 	if [ "$(free_bytes "$UDIR")" -lt "$NEED" ]; then
 		if [ -z "$MMC_SKIP" ] && [ -z "${BACKUP_ONLY:-}" ]; then
 			fail "There isn't room for the backups: they need $((NEED / 1048576)) MB." \
-				"Nothing was written to the internal memory. With backup=no in the stick's settings/flash.txt, only the firmware is backed up."
+				"Nothing was written. With backup=no in settings/flash.txt, we back up only the firmware."
 		fi
 		fail "There isn't room for the backups: they need $((NEED / 1048576)) MB."
 	fi
@@ -917,11 +917,11 @@ backup() {
 		screen "" "  Backing up this OpenFrame's firmware and internal memory." ""
 	elif [ -n "$MMC_SKIP" ]; then
 		screen "" "  Installing onto this OpenFrame's internal memory." "" \
-			"  Please don't switch off or unplug it, or remove the stick." "" \
+			"  Please don't power off or remove the stick!" "" \
 			"  Backing up the firmware first (backup=no: not the internal memory)."
 	else
 		screen "" "  Installing onto this OpenFrame's internal memory." "" \
-			"  Please don't switch off or unplug it, or remove the stick." "" \
+			"  Please don't power off or remove the stick!" "" \
 			"  Backing up the firmware and the internal memory first."
 	fi
 	[ -n "$SCREEN" ] || echo
@@ -1151,7 +1151,7 @@ fw_update() {
 			4)
 				if [ "$MODE" != "boot" ]; then
 					echo
-					echo "The firmware chip is locked until the OpenFrame restarts. Restart it, then run"
+					echo "The firmware chip is locked until the OpenFrame restarts. Please restart, then run"
 					echo "'sudo of-flash flash' again to carry on."
 					cleanup
 					exit 0
@@ -1162,10 +1162,10 @@ fw_update() {
 				fi
 				kv_set "$UDIR/info.txt" firmware_locked "$(date '+%F %T')"
 				trap - HUP INT TERM
-				restart_countdown "The firmware chip is locked until a restart."
+				restart_countdown "The firmware chip is locked until we restart."
 				restart ;;
 			3)
-				fail "This OpenFrame's firmware isn't one the updater knows, so it's left alone." ;;
+				fail "We don't recognise this OpenFrame's firmware, so we've left it alone." ;;
 			1)
 				WHY=$(sed -n 's/.*STOP: \(.*\)\. Nothing was written.*/\1/p' "$W/fwupdate.out" | tail -1)
 				kv_set "$UDIR/info.txt" firmware_refused "${WHY:-see firmware-update.txt}"
@@ -1181,9 +1181,9 @@ fw_update() {
 					fw_failed
 				fi
 				[ -n "$SCREEN" ] || echo
-				message "$B_RED" "Don't switch off" \
-					"${C_LRD}The firmware didn't write correctly, so it's being written again." "" \
-					"${C_YEL}Please don't switch off or unplug this OpenFrame: it may not start if it's switched off now." "" \
+				message "$B_RED" "Don't power off" \
+					"${C_LRD}The firmware didn't write correctly, so we're writing it again." "" \
+					"${C_YEL}Please don't power off! The OpenFrame may not start up again if the power goes now." "" \
 					"${C_GRY}Trying again (try $((TRY + 1)) of $FW_MAXTRIES next)."
 				sound failure
 				if (( TRY < 3 )); then sleep 5; else sleep 60; fi
@@ -1201,8 +1201,9 @@ FW_MAXTRIES=10
 # a restart with the stick in stops here again (state firmware-failed) rather than trying
 # once more. Every state the update passes through starts, so the unit's own system does.
 fw_failed() {
-	fail "The firmware couldn't be written correctly, after $FW_MAXTRIES tries. This OpenFrame's firmware chip may be failing. On many OpenFrames the chip can be replaced: further steps are available at birdslikewires.net/openframe-failure" \
-		"Nothing was written to the internal memory. Take the stick out, then switch off and on again to start this OpenFrame as usual."
+	# (Lines of their own, so none wraps on the panel.)
+	fail "The firmware couldn't be written correctly, after $FW_MAXTRIES tries. The chip may be failing." \
+		"On many OpenFrames the chip can be replaced. See birdslikewires.net/openframe-failure"$'\n\n'"The internal memory is untouched. Remove the stick and power off and on to start as usual."
 }
 
 # Step 3: the firmware. Current: on to the write. Not: updated there and then (above).
@@ -1224,7 +1225,7 @@ firmware() {
 			[ -n "$FW_SHOWN" ] || FW_SHOWN=$(fw_from_check "$OUT")
 			fw_update "$OUT" ;;
 		3)
-			fail "This OpenFrame's firmware isn't one the updater knows, so it's left alone." ;;
+			fail "We don't recognise this OpenFrame's firmware, so we've left it alone." ;;
 		*)
 			fail "The firmware couldn't be checked (of-firmware-update exit $RC)." ;;
 	esac
@@ -1294,7 +1295,7 @@ write_mmc() {
 	[[ "$SIZE" =~ ^[0-9]+$ ]] && (( SIZE > 0 && SIZE <= MMCSIZE )) ||
 		fail "The image on this stick is bigger than this OpenFrame's internal memory."
 	screen "" "  Installing onto this OpenFrame's internal memory." "" \
-		"  Please don't switch off or unplug it, or remove the stick." "" \
+		"  Please don't power off or remove the stick!" "" \
 		"  Writing the new system."
 	[ -n "$SCREEN" ] || echo
 	[ "$(md5sum < "$BUNDLE" | cut -d' ' -f1)" = "$GZMD5" ] || fail "The image on this stick is damaged (its md5 doesn't match)."
@@ -1333,7 +1334,7 @@ write_mmc() {
 		log "the internal memory didn't read back as written (try $TRY)"
 	done
 	fail "The new system wouldn't write to the internal memory correctly." \
-		"The internal memory may not start by itself now: leave the stick in, and the next start tries again."
+		"The OpenFrame may not start by itself now. Leave the stick in and we'll try again next time."
 }
 
 # Step 5: the unit's settings onto the new system's OF-BOOT.
@@ -1361,7 +1362,7 @@ settings_to_mmc() {
 	done
 	sync
 	umount "$M" || { sleep 2; umount "$M"; } || fail "The new system's boot volume couldn't be put away." \
-		"The new system is installed, with this unit's settings. Leave the stick in: the next start finishes."
+		"The new system is installed with its settings. Leave the stick in to finish next time."
 	kv_set "$UDIR/info.txt" settings "$(ls "$K" | paste -sd ' ' -)"
 }
 
@@ -1433,13 +1434,13 @@ run_unit() {
 	if [ "$MODE" = "boot" ]; then
 		screen_done "${UDIR##*/}"
 		sound success
-		countdown 20 "Switching off"
+		countdown 20 "Powering off"
 		power_off
 	else
 		echo
 		echo "Done: the new system is installed on the internal memory."
 		echo "The backups are in ${UDIR}."
-		echo "Switch off, then remove the stick."
+		echo "Power off, then remove the stick."
 	fi
 }
 
@@ -1452,7 +1453,7 @@ already() {
 		sound success
 		# A stick in use as a system (no OF-BACKUP) is this unit's system too: it starts.
 		[ "$BACKUPDIR" = "$BACKUPMNT" ] || start_own_system
-		countdown 60 "Switching off"
+		countdown 60 "Powering off"
 		power_off
 		exit 0
 	fi
@@ -1582,10 +1583,10 @@ cli_flash() {
 		[ -n "$(unit_dir "$CID" done)" ] && already
 		echo "This installs $(kv "$BUNDLEINFO" name) onto this OpenFrame's internal memory ($MMC),"
 		if [ -n "$MMC_SKIP" ]; then
-			echo "erasing what's there, and brings its firmware up to date. The firmware is backed up"
+			echo "erasing what's there, and brings the firmware up to date. The firmware is backed up"
 			echo "first, but not the internal memory (backup=no in flash.txt), to $BACKUPDIR."
 		else
-			echo "erasing what's there, and brings its firmware up to date. Both are backed up first,"
+			echo "erasing what's there, and brings the firmware up to date. Both are backed up first,"
 			echo "to $BACKUPDIR$([ "$BACKUPDIR" != "$BACKUPMNT" ] && echo " (on this stick's ext4 system: copy them off it yourself)")."
 		fi
 		if system_stick; then
