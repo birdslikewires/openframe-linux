@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-## media v26.11.1 (29th November 2026)
+## media v26.11.2 (30th November 2026)
 ##  The OpenFrame's own storage for owners' files: /media/internal, on the internal memory. (USB drives and network shares are elsewhere, under /media/music: music-mount.)
 ##
 ##    media boot    at every start (of-media.service): makes /media/internal; on a unit that kept the stock system's data partition (a remote install from the OpenPeak system, marked in /var/lib/openframe-media/stock), mounts that partition and shows its files in /media/internal; otherwise switches on the folder's quota and sets its limit
@@ -108,6 +108,8 @@ merge() {
 		avail=$(df --output=avail -k / | tail -1 | tr -d ' ')
 		gain=$(( $(blockdev --getsize64 "$p") / 1024 ))
 		if (( used + COPYSLACK > avail || used + MARGIN > avail + gain )); then
+			# The copy of the new system's image a remote install fetched in advance (outside the owner's folder): the installer leaves it, so as not to keep the owner waiting, and a merge removes it with the partition; kept, it goes here.
+			[ -e "$STOCKMNT/.ofinstall" ] && rm -rf "$STOCKMNT/.ofinstall" && sync && say "removed the remote install's copy of the image from the stock data partition."
 			kv_set "$MARK" state kept
 			say "the stock data partition's files need ${used} KiB here, with ${avail} KiB free now and $((avail + gain)) KiB once merged: too much to merge and keep room for updates, so it stays as $MEDIA's home."
 			return 0

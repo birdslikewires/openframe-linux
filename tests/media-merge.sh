@@ -28,12 +28,17 @@ for case in photos big empty; do
 		debugfs -w -R "write a.jpg /media/Photos/a.jpg" p4.ext >/dev/null 2>&1
 		debugfs -w -R "write b.jpg /media/b.jpg" p4.ext >/dev/null 2>&1
 	fi
+	# (the copy of the image a remote install fetched in advance, which the installer leaves behind)
+	head -c 300000 /dev/urandom > image.img.gz
+	debugfs -w -R "mkdir /.ofinstall" p4.ext >/dev/null 2>&1
+	debugfs -w -R "write image.img.gz /.ofinstall/image.img.gz" p4.ext >/dev/null 2>&1
 	dd if=p4.ext of=disk.img bs=512 seek=1125248 conv=notrunc status=none
 	L=$(losetup -fP --show disk.img)
 	# (no udev in a container: the partitions nodes made from /sys)
 	for d in /sys/block/${L##*/}/${L##*/}p*; do [ -e /dev/${d##*/} ] || mknod /dev/${d##*/} b $(tr ":" " " < $d/dev); done
 	# (The quota features only where the kernel running the test has ext4 quotas, QFMT_V2: Docker Desktop'"'"'s does not, and a filesystem with them then will not mount. Without them the merge is tested, and the limit is left out, as media does on such a system.)
-	[ -n "${QUOTAS:-}" ] && tune2fs -O project,quota -Q prjquota ${L}p2 >/dev/null 2>&1
+	# (and off where it has not, as images built with a kernel that has quotas have them on)
+	if [ -n "${QUOTAS:-}" ]; then tune2fs -O project,quota -Q prjquota ${L}p2 >/dev/null 2>&1; else e2fsck -fy ${L}p2 >/dev/null 2>&1; tune2fs -O ^quota ${L}p2 >/dev/null 2>&1; fi
 	mkdir -p /r; mount ${L}p2 /r; mount ${L}p1 /r/boot
 	for d in dev proc sys; do mount --bind /$d /r/$d; done
 	mount -t tmpfs tmpfs /r/run
@@ -46,6 +51,7 @@ for case in photos big empty; do
 	echo "== mark"; cat /r/var/lib/openframe-media/stock
 	echo "== files"
 	[ -f a.jpg ] && { cmp -s a.jpg /r/media/internal/Photos/a.jpg && echo "a.jpg intact"; cmp -s b.jpg /r/media/internal/b.jpg && echo "b.jpg intact"; }
+	[ -e /r/run/openframe-media/stock/.ofinstall ] && echo "copy still there" || echo "no copy left"
 	echo "== table"; sfdisk -d $L | grep -c "^$L" | sed "s/^/partitions: /"
 	echo "root KiB: $(df -k /r | tail -1 | awk "{ print \$2 }")"
 	echo "== limit"
@@ -68,6 +74,7 @@ for case in photos big empty; do
 		check "big: kept" "state=kept" "$out"
 		check "big: the partition stays" "partitions: 3" "$out"
 		check "big: its files shown in /media/internal" "bound" "$out"
+		check "big: the remote install's copy of the image removed" "no copy left" "$out"
 		check "big: the root checks out" "fsck=0" "$out" ;;
 	empty)
 		check "empty: merged" "state=merged" "$out"
