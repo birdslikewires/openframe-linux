@@ -1,3 +1,7 @@
+26.12.4	Switch off is now Power off, and the power messages read more plainly.
+26.12.1	In About, Firmware reads as its maker and then its version.
+26.11.182	OpenFrames now also check in as they restart or switch off, so OpenBeak knows whether to expect them back.
+26.11.181	Settings, About is in groups, Hardware, Software, Network and Running.
 26.11.180	Some icons are redrawn, a little more neatly.
 26.11.177	A keyboard plugged in while an app is open types into it straight away.
 26.11.176	Settings, Display has a Keyboard layout, UK unless you choose another, for a keyboard plugged into the OpenFrame.
