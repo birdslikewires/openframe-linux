@@ -1,0 +1,34 @@
+#!/bin/sh
+
+## online-any v26.12.1 (1st December 2026)
+##  Waits until the OpenFrame is online by any interface networkd manages: Ethernet or Wi-Fi,
+##  whichever has an address and a route out first (routable). It stands in for
+##  systemd-networkd-wait-online (systemd-networkd-wait-online.service.d/openframe.conf), so
+##  what waits for network-online.target (the ping, updates, music shares) goes ahead as soon
+##  as one is.
+##
+##  netplan has wait-online wait for every interface it set up, and for each to be fully set
+##  up, so with Ethernet and Wi-Fi both in the settings and only one connected, or a link
+##  that's routable but still "configuring" (IPv6 that never settles: a link-local address
+##  whose duplicate check failed, as on a network that echoes it back), the wait ran to its
+##  two-minute timeout on every start.
+##
+##  It reads networkd's own state files (/run/systemd/netif/links, as wait-online does), so it
+##  needs neither D-Bus nor networkctl. At most $1 seconds (120, wait-online's own limit):
+##  0 once online, 1 if not by then.
+
+LIMIT=${1:-120}
+online() {
+	for f in /run/systemd/netif/links/*; do
+		[ -e "$f" ] || continue
+		grep -qx 'ADMIN_STATE=unmanaged' "$f" && continue
+		grep -qx 'OPER_STATE=routable' "$f" && return 0
+	done
+	return 1
+}
+end=$(( $(cut -d. -f1 /proc/uptime) + LIMIT ))
+until online; do
+	[ "$(cut -d. -f1 /proc/uptime)" -ge "$end" ] && exit 1
+	sleep 0.5
+done
+exit 0
