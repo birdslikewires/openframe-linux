@@ -3,8 +3,8 @@ run-name: release (ok) or keep back (no) what's waiting in testing
 
 # Releases what's waiting in linux.openbeak.net's testing suite (openframe-scripts, Sprite,
 # Crystal HD) to every OpenFrame: "ok" as the reply to the open testing issue
-# (ci/testing-issue.sh keeps it), by Andy (vars.TESTING_ASSIGNEE, or andydvsn), moves every package in
-# trixie-testing to trixie, where units take it overnight. "no" closes the issue and keeps
+# (ci/testing-issue.sh keeps it), by Andy (vars.TESTING_ASSIGNEE, or andydvsn), moves what the issue
+# lists from trixie-testing to trixie, where units take it overnight. "no" closes the issue and keeps
 # them in testing; the next publish opens a new one. Replies from anyone else, anything but ok or no, or on any other
 # issue, do nothing. It can also be run by hand, which promotes.
 
@@ -39,9 +39,18 @@ jobs:
           BODY: ${{ github.event.comment.body }}
           # the issue as it was when the reply was made (GitHub sends it with the reply)
           ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_STATE: ${{ github.event.issue.state }}
+          NUMBER: ${{ github.event.issue.number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ]; then
             echo "ACTION=promote" >> "$GITHUB_ENV"; exit 0
+          fi
+          # A closed issue was answered already, or replaced by a newer one (ci/testing-issue.sh: an issue's list never gains anything, so an ok releases only what was there when it was read).
+          if [ "$ISSUE_STATE" != open ]; then
+            echo "The issue's closed: nothing to do."; echo "ACTION=none" >> "$GITHUB_ENV"
+            gh issue comment "$NUMBER" -R "${GITHUB_REPOSITORY}" --body "This issue's closed, so that did nothing. What's waiting in testing now is on the open testing issue, if there is one." >/dev/null
+            exit 0
           fi
           # The whole comment must be "ok" (promote) or "no" (reject), whatever its case or
           # punctuation: "ok, I'll try it tomorrow" is just a comment.
