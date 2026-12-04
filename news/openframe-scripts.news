@@ -1,3 +1,4 @@
+26.12.2	Sound no longer stops working everywhere after the mixer's rate is changed while something is playing.
 26.12.1	An OpenFrame with both Ethernet and Wi-Fi set up no longer waits two minutes at start-up for the one that isn't connected.
 26.11.190	Clearer wording on the flash stick's screens, with no line running onto the next.
 26.11.188	A start that needs the initrd now shows the bird on the boot screen, rather than three dots, on any firmware.
