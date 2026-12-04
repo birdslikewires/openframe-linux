@@ -1,3 +1,4 @@
+26.12.7	The Shop lists games under a heading of their own.
 26.12.4	Switch off is now Power off, and the power messages read more plainly.
 26.12.1	In About, Firmware reads as its maker and then its version.
 26.11.182	OpenFrames now also check in as they restart or switch off, so OpenBeak knows whether to expect them back.
