@@ -137,7 +137,7 @@ cards mid
 bash $A hotplug 2>/dev/null
 cards mid dac1
 out=$(bash $A hotplug 2>&1)
-[ "$(setting output)" = 08bb:2704 ] && [ -z "$(setting direct)" ] && [ "$(pcm)" = hw:CARD=DAC ] && grep -q 'ipc_key 3142' /tmp/asound.conf &&
+[ "$(setting output)" = 08bb:2704 ] && [ -z "$(setting direct)" ] && [ "$(pcm)" = hw:CARD=DAC ] && grep -qx $'\tipc_key 314208820' /tmp/asound.conf &&
 	[ "$(cat /tmp/mix/DAC/PCM)" = 25 ] && ok "a new DAC: the output, mixed, at 25%" || bad "a new DAC" "$out
 $(cat $T | grep -v '^#')
 $(cat /tmp/asound.conf)"
@@ -194,8 +194,8 @@ bash $A set direct=no 2>/dev/null
 # The mixer at 48 kHz (mixer_rate=48000), the DAC taking it: 4800-frame periods, the same time.
 # Back to 44.1 kHz. And on the OpenFrame's own card too.
 bash $A set mixer_rate=48000 2>/dev/null
-[ "$(setting mixer_rate)" = 48000 ] && grep -q 'rate 48000' /tmp/asound.conf && grep -q 'period_size 4800' /tmp/asound.conf &&
-	bash $A status | grep -qx mixer_rate=48000 && ok "mixer_rate=48000: the DAC mixed at 48 kHz, 4800-frame periods" ||
+[ "$(setting mixer_rate)" = 48000 ] && grep -q 'rate 48000' /tmp/asound.conf && grep -q 'period_size 4800' /tmp/asound.conf && grep -qx $'\tipc_key 314209600' /tmp/asound.conf &&
+	bash $A status | grep -qx mixer_rate=48000 && ok "mixer_rate=48000: the DAC mixed at 48 kHz, 4800-frame periods, its memory by a key of its own" ||
 	bad "mixer_rate=48000" "$(setting mixer_rate); $(cat /tmp/asound.conf)"
 bash $A set output=builtin 2>/dev/null
 grep -q 'hw:CARD=MID' /tmp/asound.conf && grep -q 'rate 48000' /tmp/asound.conf && ok "and the OpenFrame's own at 48 kHz" || bad "the OpenFrame's own at 48 kHz" "$(cat /tmp/asound.conf)"
@@ -266,7 +266,7 @@ echo 40 > /tmp/mix/DAC/PCM
 bash $A set output=builtin 2>/dev/null
 cards dac0
 bash $A apply 2>/dev/null
-[ "$(pcm)" = hw:CARD=DAC ] && grep -q 'ipc_key 3141' /tmp/asound.conf && ok "only a DAC: that" || bad "only a DAC" "$(cat /tmp/asound.conf)"
+[ "$(pcm)" = hw:CARD=DAC ] && grep -qx $'\tipc_key 314108820' /tmp/asound.conf && ok "only a DAC: that" || bad "only a DAC" "$(cat /tmp/asound.conf)"
 
 # The OpenFrame 2's own DECT base (mono, 16 kHz): not an output, nor a new DAC to switch to.
 rm -f /tmp/state/seen

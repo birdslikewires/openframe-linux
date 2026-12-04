@@ -225,7 +225,7 @@ dac_way() {
 apply() {
 	managed || { log "$ASOUND is someone's own: left as it is"; return 0; }
 	choose || { log "no sound cards"; return 0; }
-	local mixer key=$((3141 + C_N)) conf conv="" periods="" rate
+	local mixer key conf conv="" periods="" rate
 	DAC_FMT="" DAC_RATE=""
 	[ "$C_KIND" = usb ] && dac_way "$C_N"
 	# plug's converter, for audio at a rate the card (or mixer) isn't at
@@ -237,6 +237,8 @@ apply() {
 	# kHz into a 48 kHz mixer, say) then failed ("Unable to get period size"). Tried on an
 	# Audient iD4 at 8 to 192 kHz, latencies 50 ms to 1 s, with set_params and aplay alike.
 	rate=${DAC_RATE:-$(mixer_rate)}
+	# The mixer's shared memory (dmix's, and its mixing buffer's at the next key) has a key of its own for each card and rate, as a mixer at another rate can't use what one at this rate leaves. It can be left: only the program that made it may remove it, so when that one isn't the last to finish (an app closed while a service plays on, each sandboxed as a user of its own), it stays, at its size, and while it does, a mixer at 48 kHz in its place failed every program's sound till the OpenFrame restarted (tried on an OpenFrame 1). Left over at this rate, it's just used again.
+	key=$(( (3141 + C_N) * 100000 + rate / 5 ))
 	case $rate in
 		44100) periods=$'\n\t\tperiod_size 4410\n\t\tbuffer_size 17640' ;;
 		48000) periods=$'\n\t\tperiod_size 4800\n\t\tbuffer_size 19200' ;;
