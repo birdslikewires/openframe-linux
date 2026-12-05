@@ -47,6 +47,7 @@ UPDATESMARKER="/var/lib/openframe-scripts/auto-updates-default"
 TESTSETTINGSMARKER="/var/lib/openframe-scripts/test-settings-default"
 MUSICMARKER="/var/lib/openframe-scripts/music-default"
 MEDIAMARKER="/var/lib/openframe-scripts/media-default"
+USBWRITEMARKER="/var/lib/openframe-scripts/usb-write-default"
 UPDATETIMEMARKER="/var/lib/openframe-scripts/update-time-default"
 NAMEMARKER="/var/lib/openframe-scripts/name-default"
 AUDIOMARKER="/var/lib/openframe-scripts/audio-default"
@@ -413,6 +414,15 @@ case "$1" in
 			in_chroot || systemctl start of-media.service of-media-limit.timer 2>/dev/null || true
 			mkdir -p "${MEDIAMARKER%/*}"
 			touch "$MEDIAMARKER"
+		fi
+
+		# Once per system: a USB drive made writable for a moment, for an app allowed the owner's media (allow=media, which puts it in the group media: a Photos app exporting to a stick), through of-usb-write.socket (/usr/lib/openframe/usb-write). The group's made here, as the socket needs it before of-media.service would make it at the next start. Drives mounted before now keep their old options (root's alone) till they're next plugged in.
+		if [ ! -e "$USBWRITEMARKER" ]; then
+			getent group media > /dev/null || groupadd -r media
+			systemctl enable --quiet of-usb-write.socket 2>/dev/null || true
+			in_chroot || systemctl start of-usb-write.socket 2>/dev/null || true
+			mkdir -p "${USBWRITEMARKER%/*}"
+			touch "$USBWRITEMARKER"
 		fi
 
 		# Once per system: automatic updates (of-update, through unattended-upgrades): at the

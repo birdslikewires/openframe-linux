@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 
-## music-mount v26.11.2 (27th November 2026)
+## music-mount v26.12.1 (5th December 2026)
 ##  Puts the music an owner has where services can read it (an app or service with allow=music in
 ##  its manifest, such as Lyrion Music Server): each USB drive, and each network share in
 ##  OF-BOOT/settings/shares.txt, mounted read-only in a folder of its own under /media/music.
 ##  Read-only, as OpenFrames are often switched off at the wall, and nothing here needs to write.
+##  A USB drive's files are root's and the group media's, which may write them while usb-write has
+##  made the drive writable for a moment (for an app with allow=media: exporting photos, say).
 ##
 ##    music-mount usb <dev>   mount USB partition <dev> (sda1, say: of-music-usb@<dev>.service, started by
 ##                            70-of-music.rules as it appears) at /media/music/<its label>, through
@@ -85,10 +87,13 @@ usb_mount() {
 	DISK=$(lsblk -no PKNAME "/dev/$DEV" 2>/dev/null)
 	[ -n "$DISK" ] && [ "$DISK" = "$ROOTDISK" ] && exit 0
 	OPTS="ro,nosuid,nodev,noexec,nosymfollow,noatime"
+	# (the group media may write, once usb-write makes the drive writable; everyone else may read)
+	GID=$(getent group media | cut -d: -f3)
+	OWN="uid=0,gid=${GID:-0},fmask=0113,dmask=0002"
 	case "${U[ID_FS_TYPE]}" in
-		vfat) P="$OPTS,uid=0,gid=0,fmask=0022,dmask=0022,utf8" ;; # (utf8, not iocharset=utf8, which makes FAT's names case-sensitive)
-		exfat) P="$OPTS,uid=0,gid=0,fmask=0022,dmask=0022,iocharset=utf8" ;;
-		ntfs|ntfs3) U[ID_FS_TYPE]=ntfs3; P="$OPTS,uid=0,gid=0,fmask=0022,dmask=0022,iocharset=utf8" ;;
+		vfat) P="$OPTS,$OWN,utf8" ;; # (utf8, not iocharset=utf8, which makes FAT's names case-sensitive)
+		exfat) P="$OPTS,$OWN,iocharset=utf8" ;;
+		ntfs|ntfs3) U[ID_FS_TYPE]=ntfs3; P="$OPTS,$OWN,iocharset=utf8" ;;
 		ext2|ext3|ext4) P="$OPTS,noload,errors=continue" ;; # noload: no journal replay, which would write; errors=continue, whatever the drive asks (errors=panic would stop the OpenFrame)
 		hfsplus) P="$OPTS" ;;
 		*) log "$DEV: not a file system for music (${U[ID_FS_TYPE]:-none})"; exit 0 ;;

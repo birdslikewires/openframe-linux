@@ -1,0 +1,149 @@
+#!/usr/bin/python3 -I
+## usb-write v26.12.1 (5th December 2026)
+##  A USB drive made writable for a moment, for an app that's been allowed the owner's media (allow=media: a Photos app exporting to a stick, say). music-mount mounts every USB drive read-only under /media/music, as OpenFrames are often switched off at the wall; this lets one be written to only while an app's asked for it, and puts it back read-only straight after.
+##
+##  Run by of-usb-write@.service for each connection to /run/openframe-usb-write.sock (of-usb-write.socket), which only root and the group media can reach (an app with allow=media is in that group). The connection is a conversation of lines:
+##    app:  open <folder>       a drive's folder under /media/music, as music-mount named it
+##    this: ok                  with an open file descriptor of the drive's top folder (SCM_RIGHTS), the drive now read-write; or "error: <why>": notusb (not a USB drive's folder), kind (a file system this can't write safely: ext2-4 are mounted without their journal, HFS+ isn't written by Linux), busy (another app has it), readonly (it wouldn't go read-write: its write-protect switch, or NTFS that Windows left unfinished)
+##    app:  close               (or the connection simply ending: the app's done, or gone)
+##    this: closed              its writes on the drive, and the drive read-only again, so it can be taken out
+##
+##  The app writes through the descriptor (openat, mkdirat), never by the path, which its sandbox shows read-only: the descriptor is the mount's own, made read-write here, in the system's view. Files it makes there are root's and the group media's, which can write them (music-mount's options), so they're its to write. Anything the app has open when it closes is synced, and the drive goes read-only once nothing's left open for writing (tried for 30 s).
+
+import fcntl, os, socket, subprocess, sys, time
+
+MUSIC = "/media/music"
+LOCKS = "/run/openframe-usb-write"
+KINDS = ("vfat", "exfat", "ntfs3")
+
+
+def log(m):
+    print("usb-write: " + m, flush=True)
+
+
+def unescape(s):  # mountinfo's octal escapes (\040 for a space)
+    out, i = bytearray(), 0
+    b = s.encode("utf-8", "surrogateescape")
+    while i < len(b):
+        o = b[i + 1:i + 4]
+        if b[i] == 0x5C and len(o) == 3 and all(0x30 <= c <= 0x37 for c in o):
+            out.append(int(o, 8))
+            i += 4
+        else:
+            out.append(b[i])
+            i += 1
+    return out.decode("utf-8", "surrogateescape")
+
+
+def mount_of(path):  # (source, fstype) of what's mounted at path exactly (the top one, if they're stacked), or None
+    found = None
+    with open("/proc/self/mountinfo") as f:
+        for line in f:
+            a = line.split()
+            sep = a.index("-")
+            if unescape(a[4]) == path:
+                found = (unescape(a[sep + 2]), a[sep + 1])
+    return found
+
+
+def is_usb(dev):
+    try:
+        p = subprocess.run(["udevadm", "info", "--query=property", "--name=" + dev], capture_output=True, text=True, timeout=10).stdout
+    except Exception:
+        return False
+    return "ID_BUS=usb" in p.splitlines()
+
+
+def mount_opt(path, opt):
+    return subprocess.run(["mount", "-o", "remount," + opt, path], capture_output=True, timeout=60).returncode == 0
+
+
+def read_line(conn, buf):
+    while b"\n" not in buf[0]:
+        d = conn.recv(256)
+        if not d:
+            return None
+        buf[0] += d
+        if len(buf[0]) > 1024:
+            return None
+    line, buf[0] = buf[0].split(b"\n", 1)
+    return line.decode("utf-8", "replace")
+
+
+def send(conn, m, fds=()):
+    try:
+        if fds:
+            socket.send_fds(conn, [m.encode() + b"\n"], list(fds))
+        else:
+            conn.sendall(m.encode() + b"\n")
+    except OSError:
+        pass
+
+
+def main():
+    conn = socket.socket(fileno=0)
+    conn.settimeout(10)
+    buf = [b""]
+    line = read_line(conn, buf)
+    if not line or not line.startswith("open "):
+        send(conn, "error: request")
+        return
+    name = line[5:]
+    if not name or name in (".", "..") or "/" in name or any(ord(c) < 32 for c in name) or len(name.encode()) > 255:
+        send(conn, "error: notusb")
+        return
+    path = os.path.join(MUSIC, name)
+    m = mount_of(path)
+    if not m or not m[0].startswith("/dev/sd") or not is_usb(m[0]):
+        send(conn, "error: notusb")
+        return
+    dev, kind = m
+    if kind not in KINDS:
+        send(conn, "error: kind")
+        return
+    os.makedirs(LOCKS, exist_ok=True)
+    lock = open(os.path.join(LOCKS, os.path.basename(dev)), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        send(conn, "error: busy")
+        return
+    if not mount_opt(path, "rw"):
+        send(conn, "error: readonly")
+        return
+    log("%s (%s) at %s read-write" % (dev, kind, path))
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        mount_opt(path, "ro")
+        send(conn, "error: notusb")
+        return
+    send(conn, "ok", [fd])
+    os.close(fd)
+    # Till the app says it's done, or goes (no limit: the service's own, RuntimeMaxSec, is the backstop)
+    conn.settimeout(None)
+    try:
+        line = read_line(conn, buf)
+    except OSError:
+        line = None
+    if mount_of(path) != m:
+        log("%s went while it was read-write" % dev)
+        return
+    subprocess.run(["sync", "-f", path], timeout=300)
+    for _ in range(30):
+        if mount_opt(path, "ro"):
+            log("%s read-only again" % dev)
+            break
+        time.sleep(1)
+    else:
+        log("%s is still read-write: something has a file open on it" % dev)
+    if line == "close":
+        send(conn, "closed")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        log("failed: %s" % e)
+        sys.exit(1)

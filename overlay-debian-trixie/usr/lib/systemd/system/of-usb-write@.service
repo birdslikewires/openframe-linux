@@ -1,0 +1,16 @@
+# A USB drive writable for a moment, for an app that asked through of-usb-write.socket, and
+# read-only again when it's done (/usr/lib/openframe/usb-write). In the system's own view of the
+# mounts, as it remounts the drive and hands the app the drive's folder: nothing here may give it a
+# namespace of its own (PrivateNetwork= would, for /sys).
+[Unit]
+Description=A USB drive writable for an app
+After=local-fs.target
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/openframe/usb-write
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+RuntimeMaxSec=6h
+NoNewPrivileges=yes

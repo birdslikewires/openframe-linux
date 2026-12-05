@@ -1,0 +1,16 @@
+# Apps allowed the owner's media (allow=media, in the group media) ask here for a USB drive to be
+# writable for a moment, to export to it: see /usr/lib/openframe/usb-write. Each connection is a
+# request of its own (of-usb-write@.service).
+[Unit]
+Description=USB drives writable for a moment, for apps
+
+[Socket]
+ListenStream=/run/openframe-usb-write.sock
+SocketUser=root
+SocketGroup=media
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target
