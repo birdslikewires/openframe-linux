@@ -236,9 +236,9 @@ jobs:
             if [ -d "${overlay_dir}usr/lib/systemd/system" ]; then
               mkdir -p "${PKG}/usr/lib/systemd/system"
               install -m 644 "${overlay_dir}usr/lib/systemd/system/"*.service "${PKG}/usr/lib/systemd/system/"
-              # and their timers (of-update's)
-              for timer in "${overlay_dir}usr/lib/systemd/system/"*.timer; do
-                [ -f "$timer" ] && install -m 644 "$timer" "${PKG}/usr/lib/systemd/system/"
+              # and their timers (of-update's) and sockets (usb-write's)
+              for unit in "${overlay_dir}usr/lib/systemd/system/"*.timer "${overlay_dir}usr/lib/systemd/system/"*.socket; do
+                [ -f "$unit" ] && install -m 644 "$unit" "${PKG}/usr/lib/systemd/system/"
               done
               # Drop-ins for units other things create (xinit.service.d, ...).
               for dropin in "${overlay_dir}usr/lib/systemd/system/"*.service.d; do
