@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-## media v26.12.1 (6th December 2026)
+## media v26.12.2 (6th December 2026)
 ##  The OpenFrame's own storage for owners' files: /media/internal, on the internal memory. (USB drives and network shares are elsewhere, under /media/music: music-mount.)
 ##
 ##    media boot    at every start (of-media.service): makes /media/internal; on a unit that kept the stock system's data partition (a remote install from the OpenPeak system, marked in /var/lib/openframe-media/stock), mounts that partition and shows its files in /media/internal; otherwise switches on the folder's quota and sets its limit
@@ -8,6 +8,8 @@
 ##    media status  what's where, for people and Settings
 ##
 ##  The quota is an ext4 project quota (project MEDIAPROJ, on the folder and everything in it), so the root filesystem needs the project and quota features, which images built with a kernel that has quotas get (of-imgcreate); on one without, there's no limit. Root isn't held to quotas, so whatever writes media must run as another user (apps do: each is its own); the folder belongs to the group media, which can write to it.
+##
+##  Photos keeps its library in /media/internal/photos, and moves nothing in itself: the stock system's pictures are put there here, once, as they're merged in (or, on a unit that keeps the partition, on it). JPEG and PNG pictures loose in its folder go in photos itself; those in a folder of nothing but pictures (at any depth in one at the top, F) go in photos/F, an album. A folder with anything else in it (music with its cover art, say) is left as it is. Moved, never changed, and never over a file of the same name ("name (2).jpg" instead).
 ##
 ##  The stock data partition was the OpenPeak system's /media (from 549 MiB to the end of an OpenFrame 1's internal memory), where it put files copied from a USB stick, in its folder media; it had no way to copy them off again, so they may exist nowhere else. A remote install keeps it, as the third partition (see openframe-server's packages/remote-install), and leaves the mark.
 
@@ -54,21 +56,78 @@ stock_part() {
 	echo "$p"
 }
 
-# The stock partition mounted (read-write: until it's merged, it's where the owner's files live), and its files shown in /media/internal.
+# The stock partition mounted (read-write: until it's merged, it's where the owner's files live), and its files shown in /media/internal; the first time, its pictures put in photos (it's tried again each start till that's done whole).
 stock_show() {
-	local p="$1"
+	local p="$1" n
 	mkdir -p "$STOCKMNT"
 	mountpoint -q "$STOCKMNT" || mount -o noatime "$p" "$STOCKMNT" || return 1
 	mkdir -p "$STOCKMNT/media"
+	if [ "$(kv "$MARK" pictures)" != moved ]; then
+		n=$(pictures_in "$STOCKMNT/media") && sync && kv_set "$MARK" pictures moved && say "put $n of the stock system's pictures in photos, for Photos."
+	fi
 	group_writes "$STOCKMNT/media"
 	mountpoint -q "$MEDIA" || mount --bind "$STOCKMNT/media" "$MEDIA"
 }
 
-# The group media may change everything in a folder, as in /media/internal (the stock system's files were root's alone, so apps couldn't move or delete them): its folders setgid, so what's made in them is the group's too.
+# The group media may change everything in a folder, as in /media/internal (the stock system's files were root's alone, so apps couldn't move or delete them): its folders setgid, so what's made in them is the group's too. Only what isn't so already is changed (symbolic links never), so it's quick, and writes nothing, after the first time.
 group_writes() {
-	chgrp -R media "$1" 2>/dev/null
-	chmod -R g+rwX "$1" 2>/dev/null
-	find "$1" -type d -exec chmod g+s {} + 2>/dev/null
+	find "$1" -xdev ! -type l ! -group media -exec chgrp media {} + 2>/dev/null
+	find "$1" -xdev \( -type f ! -perm -g+rw \) -exec chmod g+rw {} + 2>/dev/null
+	find "$1" -xdev \( -type d ! -perm -g+rwxs \) -exec chmod g+rwxs {} + 2>/dev/null
+	true
+}
+
+# File $1 moved into folder $2 as $3, or "stem (2).ext" and so on if that's taken: never over anything
+put() {
+	local f="$1" to="$2" want="$3" stem ext cand n=2
+	case "$want" in ?*.*) stem=${want%.*}; ext=.${want##*.} ;; *) stem=$want; ext= ;; esac
+	cand=$want
+	while [ -e "$to/$cand" ] || [ -L "$to/$cand" ]; do
+		cand="$stem ($n)$ext"; n=$((n + 1))
+		(( n > 9999 )) && return 1
+	done
+	mv -n -- "$f" "$to/$cand" && [ ! -e "$f" ]
+}
+
+# Folder $1's own (not hidden) files are all JPEG or PNG pictures
+only_pictures() { [ -z "$(find "$1" -maxdepth 1 -type f ! -name '.*' ! -iname '*.jpg' ! -iname '*.jpeg' ! -iname '*.png' -print -quit 2>/dev/null)" ]; }
+
+# The pictures in the stock system's folder $1 put in $1/photos, for Photos (see the top); folders left empty by it removed. Prints how many.
+pictures_in() {
+	local dir="$1" lib="$1/photos" f rel parent dest moved=0
+	local -A ok=()
+	local -a from=()
+	mkdir -p "$lib" || return 1
+	while IFS= read -r -d '' f; do
+		rel=${f#"$dir"/}
+		parent=${f%/*}
+		if [ "$parent" = "$dir" ]; then dest=$lib
+		else
+			[ -n "${ok[$parent]+set}" ] || { only_pictures "$parent" && ok[$parent]=1 || ok[$parent]=0; }
+			[ "${ok[$parent]}" = 1 ] || continue # (a folder with other things in it: left as it is)
+			dest="$lib/${rel%%/*}"
+		fi
+		mkdir -p "$dest" && put "$f" "$dest" "${f##*/}" && moved=$((moved + 1)) && from+=("$parent")
+	done < <(find "$dir" -mindepth 1 \( -path "$lib" -o -path "$dir/lost+found" -o -name '.*' \) -prune -o -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \) -print0)
+	for f in "${from[@]}"; do
+		while [ "$f" != "$dir" ] && rmdir -- "$f" 2>/dev/null; do f=${f%/*}; done
+	done
+	echo "$moved"
+}
+
+# Everything in folder $1 moved into folder $2: what's not there by name moved as it is, a folder that's there too merged into it, a file whose name is taken given another
+merge_into() {
+	local src="$1" dst="$2" e name
+	mkdir -p "$dst" || return 1
+	for e in "$src"/* "$src"/.[!.]* "$src"/..?*; do
+		[ -e "$e" ] || [ -L "$e" ] || continue
+		name=${e##*/}
+		if [ ! -e "$dst/$name" ] && [ ! -L "$dst/$name" ]; then mv -n -- "$e" "$dst/$name"
+		elif [ -d "$e" ] && [ ! -L "$e" ] && [ -d "$dst/$name" ] && [ ! -L "$dst/$name" ]; then merge_into "$e" "$dst/$name"
+		else put "$e" "$dst" "$name"
+		fi
+	done
+	rmdir -- "$src" 2>/dev/null
 	true
 }
 
@@ -105,7 +164,7 @@ boot() {
 same_tree() { diff -rq --no-dereference "$1" "$2" > /dev/null 2>&1; }
 
 merge() {
-	local p state used avail dest
+	local p state used avail dest n
 	[ -f "$MARK" ] || return 0
 	[ -e /var/lib/openframe-firmware/pending ] && { say "the firmware update first."; return 0; }
 	p=$(stock_part) || return 0
@@ -134,6 +193,9 @@ merge() {
 			say "copying the stock data partition's files didn't check out: it stays, and this is tried again next start."
 			return 1
 		fi
+		# its pictures to photos (merged with what's in Photos' folder already, if it's made one), then the rest
+		n=$(pictures_in "$MEDIA/.merging") && say "put $n of the stock system's pictures in photos, for Photos."
+		[ -d "$MEDIA/.merging/photos" ] && merge_into "$MEDIA/.merging/photos" "$MEDIA/photos"
 		dest="$MEDIA"
 		for f in "$MEDIA/.merging/"* "$MEDIA/.merging/".[!.]*; do
 			[ -e "$f" ] || continue
