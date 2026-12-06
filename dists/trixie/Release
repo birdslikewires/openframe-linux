@@ -1,24 +1,24 @@
 Architectures: all i386
 Codename: trixie
 Components: main
-Date: Sat, 05 Dec 2026 11:25:53 +0000
+Date: Sun, 06 Dec 2026 03:39:43 +0000
 Description: OpenFrame Linux packages
 Label: OpenFrame Linux
 Origin: OpenFrame
 Suite: trixie
 MD5Sum:
- a731966248c096e89bafd50ae0bd1919             1491 Release
- 37d552607065931ffa8172e928a33664             4321 main/binary-i386/Packages
- b184c62109b88f1b738ccdcf4cf82a2f             1913 main/binary-i386/Packages.gz
+ b596db1fa4fce089fca749fed8934754             1491 Release
+ b67c1f07001380b2e04a65d8b46b7d8f             4321 main/binary-i386/Packages
+ 504e8eb80fa80d89e119c692fff5c4c3             1914 main/binary-i386/Packages.gz
 SHA1:
- 5b14db1db0e448f4cad3f5804b3147264188752b             1491 Release
- 325d003af687f3bf99293e96cbbaefdac4a69995             4321 main/binary-i386/Packages
- 961ee8597966c7d65ae0ed820522db773be172e0             1913 main/binary-i386/Packages.gz
+ b1e4c6181bd03bf2a8b9efa0de7258ba8b636de4             1491 Release
+ 4523b470a25473b95a21237b23f184808beca0d8             4321 main/binary-i386/Packages
+ 52010943ce58690a41971b194e32b2e573587c62             1914 main/binary-i386/Packages.gz
 SHA256:
- 0c40210ce53898068bcdc870a38f68f4126e444d95abb3a9a5b8e22bf2ff31de             1491 Release
- 5e878dae7b99b6e5e878db457498db06ce50312676b4fe789b6cb08cd6d4816e             4321 main/binary-i386/Packages
- 8d2b8b47f0172c1630d129d837440d71320ad473b37751e238376c3f17c9ed67             1913 main/binary-i386/Packages.gz
+ 6e3b6c8f1a3f20e1ce4fab2f03e9380e09594055932d6aa3c4217293ade5441d             1491 Release
+ da96a8556bcd78eaae6821c1c245029787489ec6fca1b5e81b8d374325b554b6             4321 main/binary-i386/Packages
+ 0172f258c72aa822dcb8f7cffb2c0dea9e13996d924348184e988bfc1269265c             1914 main/binary-i386/Packages.gz
 SHA512:
- dc74b76445a054858184128a9529d394efaad39aaf131bd87572f903779020da5e3e83de2f2935870d01a06110280dc08b7cd281a527286a4888ef3d63c29bd8             1491 Release
- 25ac1f82859e7cced3ea1f1835d06389019a631314beed20332a37a24ed5f46769d896c472c0540a53c9f2e7fe2ad0854146bc348a0d4af0f4b1b11ea7b9441f             4321 main/binary-i386/Packages
- bb0f220bef980edf1dc02f494920563fe69859d4f5c1013c3c40198f2bfff73523aa373e0354dcea94604959a1e6d75f4080347195d0d4c6c1ddd17ed085194d             1913 main/binary-i386/Packages.gz
+ a55827ad5e6c2226d63da6e327f806f4bdb7d88445816b5fe261a0284af113c01da1ba72bf8d92027e75ee8c04cae2fd2f62226ccd876d9b31eef3fe548f3a92             1491 Release
+ 91d2897ddea743a314c2565aab4a7af4458d8eb1af1fe642eb13d3efe77e610fc0ce46389d828341d9ce800b562b44dbc68b4e9fea66774468a6dc5c991f4fc9             4321 main/binary-i386/Packages
+ 2c2492f6df914074941d2adcc2859e14ac219160cd979ffc8a52bf4b7bb4d1cee2ef8007ce44d783930b5468d22089b272359e9f24e1060128a02eacb1c99fd4             1914 main/binary-i386/Packages.gz
