@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-## media v26.11.2 (30th November 2026)
+## media v26.12.1 (6th December 2026)
 ##  The OpenFrame's own storage for owners' files: /media/internal, on the internal memory. (USB drives and network shares are elsewhere, under /media/music: music-mount.)
 ##
 ##    media boot    at every start (of-media.service): makes /media/internal; on a unit that kept the stock system's data partition (a remote install from the OpenPeak system, marked in /var/lib/openframe-media/stock), mounts that partition and shows its files in /media/internal; otherwise switches on the folder's quota and sets its limit
@@ -60,7 +60,16 @@ stock_show() {
 	mkdir -p "$STOCKMNT"
 	mountpoint -q "$STOCKMNT" || mount -o noatime "$p" "$STOCKMNT" || return 1
 	mkdir -p "$STOCKMNT/media"
+	group_writes "$STOCKMNT/media"
 	mountpoint -q "$MEDIA" || mount --bind "$STOCKMNT/media" "$MEDIA"
+}
+
+# The group media may change everything in a folder, as in /media/internal (the stock system's files were root's alone, so apps couldn't move or delete them): its folders setgid, so what's made in them is the group's too.
+group_writes() {
+	chgrp -R media "$1" 2>/dev/null
+	chmod -R g+rwX "$1" 2>/dev/null
+	find "$1" -type d -exec chmod g+s {} + 2>/dev/null
+	true
 }
 
 quota_ready() {
@@ -135,7 +144,7 @@ merge() {
 			[ -e "$f" ] && mv "$f" "$dest/"
 		done
 		rmdir "$MEDIA/.merging"
-		chgrp -R media "$MEDIA" 2>/dev/null
+		group_writes "$MEDIA"
 		sync
 		kv_set "$MARK" state copied
 		state=copied

@@ -3,7 +3,7 @@
 #
 #   tests/media-merge.sh <remote image .img.gz> <stock image>
 #
-# Set QUOTAS=1 to switch on the root's quota features too, where the kernel Docker runs on has ext4 quotas (QFMT_V2). Cases: a few photos (merged: the files in /media/internal, the partition gone from the table, the root grown over it, the folder's limit set); more than fits with room for updates (kept: the files shown in /media/internal from the partition, which stays); an empty media folder (merged).
+# Set QUOTAS=1 to switch on the root's quota features too, where the kernel Docker runs on has ext4 quotas (QFMT_V2). Cases: a few photos (merged: the files in /media/internal, which the group media may change, the partition gone from the table, the root grown over it, the folder's limit set); more than fits with room for updates (kept: the files shown in /media/internal from the partition, which stays); an empty media folder (merged).
 set -u
 cd "$(dirname "$0")/.." || exit 1
 REMOTE=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); STOCK=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
@@ -52,6 +52,7 @@ for case in photos big empty; do
 	echo "== files"
 	[ -f a.jpg ] && { cmp -s a.jpg /r/media/internal/Photos/a.jpg && echo "a.jpg intact"; cmp -s b.jpg /r/media/internal/b.jpg && echo "b.jpg intact"; }
 	[ -e /r/run/openframe-media/stock/.ofinstall ] && echo "copy still there" || echo "no copy left"
+	[ -f a.jpg ] && echo "modes: $(chroot /r stat -c "%A %G" /media/internal/Photos) / $(chroot /r stat -c "%A %G" /media/internal/b.jpg)"
 	echo "== table"; sfdisk -d $L | grep -c "^$L" | sed "s/^/partitions: /"
 	echo "root KiB: $(df -k /r | tail -1 | awk "{ print \$2 }")"
 	echo "== limit"
@@ -69,12 +70,14 @@ for case in photos big empty; do
 		check "photos: the partition gone from the table" "partitions: 2" "$out"
 		check "photos: the root grown over it" "root KiB: 88" "$out"
 		check "photos: the folder on the root, with its limit" "on-root" "$out"
+		check "photos: the group media may change them" "modes: drwxrwsr-x media / -rw-rw-r-- media" "$out"
 		check "photos: the root checks out" "fsck=0" "$out" ;;
 	big)
 		check "big: kept" "state=kept" "$out"
 		check "big: the partition stays" "partitions: 3" "$out"
 		check "big: its files shown in /media/internal" "bound" "$out"
 		check "big: the remote install's copy of the image removed" "no copy left" "$out"
+		check "big: the group media may change them" "modes: drwxrwsr-x media / -rw-rw-r-- media" "$out"
 		check "big: the root checks out" "fsck=0" "$out" ;;
 	empty)
 		check "empty: merged" "state=merged" "$out"
