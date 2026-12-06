@@ -1,3 +1,5 @@
+26.12.6	Photos from the old OpenPeak software appear in Photos, while music and other files stay where they were.
+26.12.5	Photos from the old OpenPeak software can now be moved and deleted like any others.
 26.12.2	Sound no longer stops working everywhere after the mixer's rate is changed while something is playing.
 26.12.1	An OpenFrame with both Ethernet and Wi-Fi set up no longer waits two minutes at start-up for the one that isn't connected.
 26.11.190	Clearer wording on the flash stick's screens, with no line running onto the next.

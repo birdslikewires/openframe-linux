@@ -1,0 +1,15 @@
+Package: openframe-scripts
+Version: 26.12.6
+Architecture: all
+Maintainer: OpenFrame <andy@dvsn.net>
+Depends: bash, dosfstools, e2fsprogs, yq, python3-apt, unattended-upgrades, openframe-resampler, cifs-utils, dbus-broker
+Filename: pool/trixie-testing/openframe-scripts_26.12.6_all.deb
+Size: 337916
+MD5sum: 466915a27139be578ca98c5c99ea53cf
+SHA1: 0222ac5d24a62513f9e30023eba240ad56f8c44b
+SHA256: b73df0750b33f212eec59d5f77385640c9117b676ac03d6412c327470ad6a8e3
+Section: admin
+Priority: optional
+Description: OpenFrame management scripts
+ Scripts for managing OpenFrame devices.
+
