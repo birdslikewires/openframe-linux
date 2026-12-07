@@ -1,3 +1,5 @@
+26.12.24	Installing an app from the Shop no longer fails for a while after the OpenFrame restarts.
+26.12.22	With an app playing, such as Radio, changing the sound output carries on with what it was playing, and opening Radio with AirPlay playing waits for AirPlay to finish.
 26.12.20	Restarting or switching off no longer shows a moment of text before the bird.
 26.12.18	The speaker is now leftmost of the icons at the top right, so the volume slider no longer covers the music note.
 26.12.15	The volume slider now lands where you put it, at the nearest level the sound card has, and a small nudge up from off no longer stays off.
