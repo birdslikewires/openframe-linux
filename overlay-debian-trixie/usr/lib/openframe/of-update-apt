@@ -318,7 +318,11 @@ def fetch(a, progress):
         return False
     if acq.run() != acq.RESULT_CONTINUE:
         return False
-    return all(item.status == item.STAT_DONE for item in acq.items)
+    failed = [item for item in acq.items if item.status != item.STAT_DONE]
+    # (each said, so the journal shows which, and why: a 404 for one the lists no longer match, say)
+    for item in failed[:5]:
+        log("couldn't fetch %s: %s" % (item.desc_uri, item.error_text or "no reason given"))
+    return not failed
 
 
 # Installs what's marked, from the archives fetched; True if dpkg finished, and left nothing unfinished; None, installing nothing, if dpkg's database changed since the plan was made (another apt, the Shop), so it's to be made again. (As python-apt's Cache.commit, with apt's lock held, which waits up to DPkg::Lock::Timeout for another apt.)

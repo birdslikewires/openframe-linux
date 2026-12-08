@@ -345,6 +345,16 @@ run)
 	APPS_BEFORE=$(app_versions)
 	"$APTHELPER" upgrade
 	OK=$?
+	if (( OK == 1 )); then
+		# A download that failed may be one the lists no longer match: an update released or replaced since they were fetched (a package moved from testing to the released suite, with the lists looked at minutes before, or served from a cache up to 10 minutes old), or a Debian mirror moved on. Fresh lists, then once more; the downloads that worked are kept, so only what's missing is fetched.
+		log "the downloads failed: the lists again, and another try"
+		set_state checking
+		if lists; then
+			set_state preparing
+			"$APTHELPER" upgrade
+			OK=$?
+		fi
+	fi
 	services_after "$APPS_BEFORE"
 	GONE=$(cat "$VARDIR/apps-removed" 2>/dev/null)
 	apt-get clean
