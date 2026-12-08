@@ -62,6 +62,7 @@ echo image > /usr/lib/openframe/flash/image.img.gz
 echo list > /usr/lib/openframe/image-packages
 groupadd -r sprite-apps && useradd -r -d /var/lib/sprite -G sprite-apps sprite
 cp "$O"/boot/settings/*.txt /boot/settings/
+sed -e 's/KERNVER/6.18.67-openframe/g' -e 's/ROOTDEV/LABEL=OF-ROOT/' -e 's/ROOTFST/ext4/' "$O/boot/grub.cfg" > /boot/grub.cfg
 echo picture > /media/internal/photos/a.jpg
 echo backup > /var/lib/openframe-flash/backups/unit1/mmc.img.gz
 # (the apps list and key as the postinst puts them, should it have been skipped)
@@ -79,7 +80,8 @@ check "Debian's Plymouth hook is the one moved aside, and ours runs it without l
 BEFORE=$(dpkg -l | md5sum)
 DRY=$(of-settings vanilla --dry-run 2>&1)
 check "a dry run lists what goes" 'grep -q openframe-sprite-support <<< "$DRY" && grep -q ofapp-demo <<< "$DRY" && grep -q interface.txt <<< "$DRY"' "$DRY"
-check "a dry run changes nothing" '[ "$(dpkg -l | md5sum)" = "$BEFORE" ] && [ ! -e /tmp/pinged ] && [ -e /boot/settings/interface.txt ]'
+check "a dry run changes nothing" '[ "$(dpkg -l | md5sum)" = "$BEFORE" ] && [ ! -e /tmp/pinged ] && [ -e /boot/settings/interface.txt ] && grep -qw quiet /boot/grub.cfg'
+check "a dry run says the start-up messages will show" 'grep -q "start-up messages" <<< "$DRY"' "$DRY"
 
 # --- asked with nobody to answer ---------------------------------------------------------------
 OUT=$(of-settings vanilla < /dev/null 2>&1)
@@ -105,6 +107,8 @@ check "the settings only Sprite used are gone" \
 	'[ ! -e /boot/settings/interface.txt ] && [ ! -e /boot/settings/updates.txt ] && [ ! -e /boot/settings/shares.txt ] && [ ! -e /boot/settings/flash.txt ]'
 check "the rest of the settings stay" \
 	'[ -e /boot/settings/wifi.txt ] && [ -e /boot/settings/ssh.txt ] && [ -e /boot/settings/backlight.txt ] && [ -e /boot/settings/audio.txt ] && [ -e /boot/settings/name.txt ]'
+check "the start-up messages show: quiet is off the linux line, the rest kept" \
+	'grep -qE "^    linux /vmlinuz[^ ]* root=LABEL=OF-ROOT rootfstype=ext4 ro loglevel=3$" /boot/grub.cfg && grep -q "^    initrd /initrd.img-6.18.67-openframe$" /boot/grub.cfg' "$(cat /boot/grub.cfg)"
 README=$(cat /boot/settings/README.txt)
 check "the README lists only what's left" \
 	'! grep -qE "(interface|updates|shares|flash)\.txt|on the screen" <<< "$README" && grep -q "wifi.txt" <<< "$README" && grep -q "ssh.txt" <<< "$README" && grep -q "explains itself inside\.$" <<< "$README"' "$README"

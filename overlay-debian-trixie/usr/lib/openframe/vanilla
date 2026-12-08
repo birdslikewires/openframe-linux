@@ -34,6 +34,7 @@ MARK=/var/lib/openframe-scripts/vanilla
 LOG=/var/log/of-vanilla.log
 PING=/opt/sprite/libexec/sprite-ping
 SETTINGS=/boot/settings
+GRUBCFG=/boot/grub.cfg
 GONE_SETTINGS="interface.txt updates.txt shares.txt flash.txt sprite.txt"
 SELF=$(readlink -f "$0")
 
@@ -73,6 +74,8 @@ if [ -n "${DRY:-}" ]; then
 	echo "Would remove these settings files from OF-BOOT:"
 	for f in $GONE_SETTINGS; do [ -e "$SETTINGS/$f" ] && echo "  $f"; done
 	[ -e /usr/lib/openframe/flash/image.img.gz ] && echo "Would remove OpenFrame Flash's copy of the system (/usr/lib/openframe/flash)."
+	grep -q -E '^[[:space:]]*linux[[:space:]].*[[:space:]](quiet|splash)([[:space:]]|$)' "$GRUBCFG" 2>/dev/null &&
+		echo "Would show the start-up messages (taking 'quiet' out of $GRUBCFG)."
 	getent passwd sprite > /dev/null && echo "Would remove the user sprite and the group sprite-apps, with their data."
 	stock_left && echo "The OpenPeak system's files, not merged in yet, would stay on their own partition."
 	exit 0
@@ -97,7 +100,8 @@ if [ -z "${RUN:-}" ]; then
 		What goes:
 		  - the touch screen interface, its apps and everything they keep
 		  - automatic updates: apt works as Debian ships it, and nothing installs by itself
-		  - the boot splash, the photo and music folder services, OpenFrame Flash and its copy
+		  - the boot splash: the start-up messages scroll by instead
+		  - the photo and music folder services, OpenFrame Flash and its copy
 		    of the system, and erasing for a new owner
 		  - the hourly message to BirdsLikeWires saying this OpenFrame is running. One last
 		    message tells us it's gone vanilla, so we won't expect to hear from it again.
@@ -191,8 +195,20 @@ if [ -d "$SETTINGS" ] && /usr/lib/openframe/bootrw open; then
 	/usr/lib/openframe/bootrw close
 fi
 
-# boot.nsh without the splash (of-bootnsh adds it only where Plymouth is installed).
-say "booting without the splash from now on"
+# The start-up messages, as plain Debian shows them without its splash: 'quiet' (and any
+# 'splash') off grub.cfg's linux line, which of-bootnsh copies into boot.nsh and a kernel
+# update keeps. loglevel=3 stays, so the kernel only speaks up for errors (an old EFI firmware
+# would set it complaining otherwise).
+if grep -q -E '^[[:space:]]*linux[[:space:]].*[[:space:]](quiet|splash)([[:space:]]|$)' "$GRUBCFG" 2>/dev/null &&
+	/usr/lib/openframe/bootrw open; then
+	sed -E -e '/^[[:space:]]*linux[[:space:]]/{s/[[:space:]]+(quiet|splash)([[:space:]]|$)/\2/g;s/[[:space:]]+(quiet|splash)([[:space:]]|$)/\2/g}' \
+		"$GRUBCFG" > "$GRUBCFG.new" && sync && mv -f "$GRUBCFG.new" "$GRUBCFG"
+	sync
+	/usr/lib/openframe/bootrw close
+fi
+
+# boot.nsh from that, without the splash (of-bootnsh adds it only where Plymouth is installed).
+say "booting with the start-up messages from now on"
 /usr/local/sbin/of-bootnsh > /dev/null || say "couldn't rewrite boot.nsh: run 'sudo of-bootnsh' to try again"
 
 say "refreshing apt's lists"
