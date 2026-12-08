@@ -1,0 +1,79 @@
+#!/bin/sh
+
+# openframe-sprite-support postinst
+#  On its first install, as an image is built: the services Sprite and its apps rely on,
+#  started where there's a system running (not in an image's chroot). The owner's settings
+#  files for them go into OF-BOOT/settings if they aren't there. Disabling any of them
+#  afterwards sticks, as only the first install enables them.
+#    - automatic updates (of-update) at the owner's quiet time (updates.txt) and after a start
+#      that follows a long gap, in place of apt's own daily timers (52openframe-updates turns
+#      their jobs off too)
+#    - the owner's media folder, /media/internal (media), with its limit kept to the free
+#      space; music from USB drives and the network shares in shares.txt (music-mount); and an
+#      app allowed the owner's media writing to a USB drive for a moment (usb-write)
+#    - OpenFrame Flash's start-up service, which on a flash stick (flash=yes in flash.txt)
+#      installs the system onto an OpenFrame 1's internal memory
+#    - the boot splash: the firmware's bird, carried on until Sprite fades in
+#    - the apps repository (apps.openbeak.net), which the Shop installs apps from, with its own
+#      key, pinned (preferences.d/openframe-apps) so it can only ever supply ofapp-* packages
+#  On every install, the apps repository's keyring is kept to the key this package ships.
+
+set -e
+
+APPSKEY=/usr/share/keyrings/openframe-apps.gpg
+APPSKR=/etc/apt/keyrings/openframe-apps.gpg
+APPSLIST=/etc/apt/sources.list.d/openframe-apps.list
+
+in_chroot() {
+	systemd-detect-virt -q --chroot 2>/dev/null
+}
+
+# A template settings file on OF-BOOT, if there's no such file. /boot is writable while dpkg
+# runs (dpkg.cfg.d/openframe-boot); a synced copy is renamed into place, as FAT has no journal.
+settings_file() {
+	[ -d /boot/settings ] && [ ! -e "/boot/settings/$1" ] && [ -f "/usr/lib/openframe/settings/$1" ] || return 0
+	cp "/usr/lib/openframe/settings/$1" "/boot/settings/$1.new" && sync &&
+		mv -f "/boot/settings/$1.new" "/boot/settings/$1" && sync || true
+}
+
+case "$1" in
+	configure)
+		if [ -z "$2" ]; then
+			getent group media > /dev/null || groupadd -r media
+			systemctl disable --quiet apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+			systemctl enable --quiet of-update-night.timer of-update-catchup.timer of-update-schedule.service \
+				of-media.service of-media-limit.timer of-media-merge.timer \
+				of-music-shares.service of-music-shares.timer of-usb-write.socket of-flash.service 2>/dev/null || true
+			settings_file updates.txt
+			settings_file shares.txt
+
+			if command -v plymouth-set-default-theme > /dev/null 2>&1; then
+				plymouth-set-default-theme openframe 2>/dev/null || true
+			fi
+
+			if [ ! -e "$APPSLIST" ] && [ -d /etc/apt/sources.list.d ]; then
+				mkdir -p /etc/apt/keyrings
+				install -m 644 "$APPSKEY" "$APPSKR"
+				CODENAME=$(. /etc/os-release && echo "${VERSION_CODENAME:-trixie}")
+				echo "deb [signed-by=$APPSKR] https://apps.openbeak.net/ ${CODENAME} main" > "$APPSLIST"
+			fi
+
+			if ! in_chroot; then
+				systemctl daemon-reload 2>/dev/null || true
+				systemctl stop apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+				systemctl start of-update-night.timer of-media.service of-media-limit.timer \
+					of-music-shares.timer of-usb-write.socket 2>/dev/null || true
+				/usr/local/sbin/of-update schedule 2>/dev/null || true
+				udevadm control --reload 2>/dev/null || true
+				# a drive already plugged in is mounted now (udev's rule does the rest as they come)
+				udevadm trigger --subsystem-match=block --property-match=ID_BUS=usb --action=add 2>/dev/null || true
+			fi
+		fi
+
+		if [ -f "$APPSKR" ] && ! cmp -s "$APPSKEY" "$APPSKR"; then
+			install -m 644 "$APPSKEY" "$APPSKR.new" && mv -f "$APPSKR.new" "$APPSKR"
+		fi
+		;;
+esac
+
+exit 0

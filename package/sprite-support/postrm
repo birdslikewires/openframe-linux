@@ -1,0 +1,36 @@
+#!/bin/sh
+
+# openframe-sprite-support postrm
+#  Removed: apt's own daily timers back on, as Debian has them (with nothing set in
+#  APT::Periodic they install nothing), and Plymouth, if it's still installed, back to its own
+#  theme. Purged: the apps repository (its list and key) and the records the updates and the
+#  media folder kept. The owner's files, in /media/internal and on OF-BOOT, are left as they
+#  are, as is /var/lib/openframe-flash, where a stick in use as a system keeps the backups
+#  OpenFrame Flash made of each unit it installed.
+
+set -e
+
+in_chroot() {
+	systemd-detect-virt -q --chroot 2>/dev/null
+}
+
+case "$1" in
+	remove)
+		systemctl enable --quiet apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+		if ! in_chroot; then
+			systemctl daemon-reload 2>/dev/null || true
+			systemctl start apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
+			udevadm control --reload 2>/dev/null || true
+		fi
+		if command -v plymouth-set-default-theme > /dev/null 2>&1 &&
+		   [ "$(plymouth-set-default-theme 2>/dev/null)" = openframe ]; then
+			plymouth-set-default-theme --reset 2>/dev/null || true
+		fi
+		;;
+	purge)
+		rm -f /etc/apt/sources.list.d/openframe-apps.list /etc/apt/keyrings/openframe-apps.gpg
+		rm -rf /var/lib/of-update /var/lib/openframe-media
+		;;
+esac
+
+exit 0

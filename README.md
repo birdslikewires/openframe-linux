@@ -8,6 +8,16 @@ All of the overlays and scripts used to create the image files are in this repo,
 
 Images start into the OpenFrame's touch [interface](https://github.com/birdslikewires/openframe-sprite): a home screen of apps and settings, with one app at a time full screen. It can open one app at startup instead, for an OpenFrame with a single job. The login prompt is still there over SSH, and comes back on the screen if the interface is removed (`sudo apt remove openframe-sprite`) or keeps failing.
 
+### Plain Debian
+
+For an OpenFrame that's a small Linux computer of your own, `sudo of-settings vanilla` turns it into plain Debian with a text console. Set a password for SSH in Settings on the screen (or in `OF-BOOT/settings/ssh.txt`), log in as `of`, and run it. It says what it's about to do and asks first. `sudo of-settings vanilla --dry-run` lists what would go without changing anything.
+
+It removes the interface, its apps and everything only they use (the `openframe-sprite-support` package): the automatic updates, the photo and music folder services, OpenFrame Flash and its copy of the system, erasing for a new owner, the boot splash with Plymouth, and the apps repository. `unattended-upgrades` and anything else only those needed go too, and so do the settings files only the interface read. The hourly ping to openbeak.net goes with the interface, after one last message saying the unit has gone vanilla, so nobody expects to hear from it again.
+
+What stays is everything that makes the hardware work, in `openframe-scripts`: booting straight into our kernel, the previous kernel kept to fall back on, the power-cut hardening, the screen and its automatic brightness, sound, Wi-Fi and Ethernet, SSH, and the settings folder on `OF-BOOT`. Our kernel and firmware keep coming through apt, whenever you run it. apt works as Debian ships it, and nothing installs by itself. Your files in `/media/internal` and your home folder are left as they are, and so are any backups OpenFrame Flash made on a stick used as a system.
+
+The boot shows the firmware's bird, then Linux's own text, then the login prompt. When it's done the OpenFrame restarts, and `/var/log/of-vanilla.log` keeps what happened. There's no going back other than writing the image to a stick again. To have plain Debian on an OpenFrame 1's internal memory, install the image there with OpenFrame Flash first, then run `of-settings vanilla` on the installed system.
+
 
 ## OpenFrame Flash: Installing onto an OpenFrame's Internal Memory
 
@@ -62,7 +72,7 @@ Running `dpkg-reconfigure locales` will present a menu to generate and select a 
 
 ### Automatic Updates
 
-OpenFrames keep themselves up to date: Debian's updates, and OpenBeak's (the interface, these scripts, the kernel and the firmware), installed by `unattended-upgrades` through `of-update`, so owners never need to log in for them.
+OpenFrames running the interface keep themselves up to date: Debian's updates, and OpenBeak's (the interface, these scripts, the kernel and the firmware), installed by `of-update`, so owners never need to log in for them. It comes in `openframe-sprite-support`, so a unit made plain Debian (`of-settings vanilla`) has none of it.
 
 - **When:** once a day at the owner's quiet time, within half an hour of it (`of-update-night.timer`): 03:00 unless they pick another hour in Settings on the screen or in `OF-BOOT/settings/updates.txt` (`time=11:00`), applied at each start by `of-update schedule`. Also ten minutes after a start if the last good update was over 20 hours ago (`of-update-catchup.timer`), for units that are off at that time or only on now and then.
 - **How:** the package lists, then every download, then the installing, in one run of dpkg (through python-apt, `of-update-apt`), checked afterwards for anything dpkg left unfinished. A power cut part way through can leave several packages half-done, which `of-dpkg-recover` finishes at the next start, and services whose packages changed are started again from the new version. Settings files changed on the unit are kept. The settings are in `/etc/apt/apt.conf.d/52openframe-updates`; apt's own daily timers are off.
@@ -87,6 +97,8 @@ Promotion order looks after itself. A package that needs a newer version of anot
 ## Overlays
 
 The overlay files modify the vanilla system to provide some necessary and some nice-to-have features, including automatically configured GRUB, network settings from the `/boot` volume (ideal for preconfiguring), sensible system defaults, and minimal firmware files.
+
+Two packages are built from the overlay at the same version (`package/build.sh`). `openframe-scripts` is the OpenFrame as hardware: booting, power cuts, the screen, sound, the network and the settings folder, which every OpenFrame has. `openframe-sprite-support` holds what only the interface and its apps use: `of-update`, the media and music folders, OpenFrame Flash, `of-reset`, the boot splash and the apps repository's key and pin. The interface depends on it, and `of-settings vanilla` removes the two together. Anything new goes in `openframe-scripts` unless it's listed in `SUPPORT` at the top of `package/build.sh`.
 
 Firmware in `/usr/lib/firmware/updates` is part of the `openframe-scripts` package, so existing systems get changes to it too. It holds `stac9202.patch`, which sets up the audio codec's headphone and speaker pins on both the OpenFrame 1 and 2. It also holds files that the kernel's built-in drivers list but Debian doesn't ship yet, such as `rtl_nic/rtl8127a-1.fw` for r8169. The OpenFrame doesn't use those, but without them every initramfs rebuild warns "Possible missing firmware".
 

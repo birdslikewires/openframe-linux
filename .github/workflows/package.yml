@@ -107,6 +107,12 @@ jobs:
       - name: Test where the sound goes
         run: bash tests/test_of_audio.sh
 
+      # 'of-settings vanilla', plain Debian: this run's two packages (package/build.sh) on a
+      # stand-in with Sprite, an app, Plymouth and unattended-upgrades, all purged with what only
+      # they needed, openframe-scripts left whole, the last ping sent and the owner's files kept.
+      - name: Test going vanilla
+        run: bash tests/test_vanilla.sh
+
       - name: Ensure repo branch exists
         run: |
           git fetch origin repo:refs/remotes/origin/repo 2>/dev/null || \
@@ -150,169 +156,21 @@ jobs:
 
             # year.month.N (see package/version.sh, which the image build uses too).
             version=$(bash package/version.sh "${overlay_dir}")
-            PKG="openframe-scripts_${version#*:}_all"
-
-            mkdir -p "${PKG}/DEBIAN" "${PKG}/usr/local/bin" "${PKG}/usr/local/sbin"
-            cp "${overlay_dir}usr/local/bin/of-"* "${PKG}/usr/local/bin/" 2>/dev/null || true
-            cp "${overlay_dir}usr/local/sbin/of-"* "${PKG}/usr/local/sbin/" 2>/dev/null || true
-            chmod 755 "${PKG}/usr/local/bin/"of-* "${PKG}/usr/local/sbin/"of-*
-            # readlightsensor: reads the light sensor's kernel driver. It replaces Andrew de
-            # Quincey's tool, which older images had at this path.
-            if [ -f "${overlay_dir}usr/local/bin/readlightsensor" ]; then
-              install -m 755 "${overlay_dir}usr/local/bin/readlightsensor" "${PKG}/usr/local/bin/"
-            fi
-
-            # Kernel hooks: the kernel package runs /usr/share/kernel/*.d as well as /etc/kernel/*.d.
-            mkdir -p "${PKG}/usr/share/kernel/preinst.d" "${PKG}/usr/share/kernel/postinst.d"
-            cp "${overlay_dir}usr/share/kernel/preinst.d/"* "${PKG}/usr/share/kernel/preinst.d/"
-            cp "${overlay_dir}usr/share/kernel/postinst.d/"* "${PKG}/usr/share/kernel/postinst.d/"
-            chmod 755 "${PKG}/usr/share/kernel/preinst.d/"* "${PKG}/usr/share/kernel/postinst.d/"*
-
-            # Firmware the built-in drivers list but Debian doesn't ship yet (without it, every
-            # initramfs rebuild warns "Possible missing firmware"), and the brcmsmac firmware
-            # for the OpenFrame 2's BCM43225 Wi-Fi (96 KB, where Debian's firmware-brcm80211 is
-            # 18 MB), each with its licence. The updates directory doesn't clash with Debian's
-            # firmware packages.
-            if [ -d "${overlay_dir}usr/lib/firmware/updates" ]; then
-              mkdir -p "${PKG}/usr/lib/firmware"
-              cp -R "${overlay_dir}usr/lib/firmware/updates" "${PKG}/usr/lib/firmware/"
-              find "${PKG}/usr/lib/firmware" -type d -exec chmod 755 {} +
-              find "${PKG}/usr/lib/firmware" -type f -exec chmod 644 {} +
-            fi
-
-            # udev rules the scripts rely on (70-of-eth0-up.rules runs of-netplan --early).
-            if [ -d "${overlay_dir}usr/lib/udev/rules.d" ]; then
-              mkdir -p "${PKG}/usr/lib/udev/rules.d"
-              install -m 644 "${overlay_dir}usr/lib/udev/rules.d/"*.rules "${PKG}/usr/lib/udev/rules.d/"
-            fi
-
-            # udev hardware database entries (the touchscreen's calibration). udev's own
-            # trigger rebuilds hwdb.bin when a package changes them.
-            if [ -d "${overlay_dir}usr/lib/udev/hwdb.d" ]; then
-              mkdir -p "${PKG}/usr/lib/udev/hwdb.d"
-              install -m 644 "${overlay_dir}usr/lib/udev/hwdb.d/"*.hwdb "${PKG}/usr/lib/udev/hwdb.d/"
-            fi
-
-            # The key the OpenFrame apt repositories are signed with (the postinst keeps
-            # each repository's keyring in /etc/apt/keyrings to it).
-            if [ -d "${overlay_dir}usr/share/keyrings" ]; then
-              mkdir -p "${PKG}/usr/share/keyrings"
-              install -m 644 "${overlay_dir}usr/share/keyrings/"*.gpg "${PKG}/usr/share/keyrings/"
-            fi
-
-            # BlwMac.efi, which of-bootnsh copies to /boot on BirdsLikeWires firmware.
-            if [ -d "${overlay_dir}usr/lib/openframe" ]; then
-              mkdir -p "${PKG}/usr/lib/openframe"
-              for f in "${overlay_dir}usr/lib/openframe/"*; do
-                if [ -d "$f" ]; then
-                  # A folder of its own, one level deep: flash/ (OpenFrame Flash).
-                  mkdir -p "${PKG}/usr/lib/openframe/${f##*/}"
-                  for g in "$f"/*; do
-                    [ -x "$g" ] && mode=755 || mode=644
-                    install -m "$mode" "$g" "${PKG}/usr/lib/openframe/${f##*/}/"
-                  done
-                  continue
-                fi
-                [ -x "$f" ] && mode=755 || mode=644
-                install -m "$mode" "$f" "${PKG}/usr/lib/openframe/"
-              done
-            fi
-
-            # initramfs-tools settings for a small initrd: only the modules the root
-            # filesystem needs (MODULES=list), and no udev hardware database. The trigger
-            # has initramfs-tools rebuild the initrd once the package is installed.
-            if [ -d "${overlay_dir}usr/share/initramfs-tools" ]; then
-              mkdir -p "${PKG}/usr/share/initramfs-tools"
-              cp -R "${overlay_dir}usr/share/initramfs-tools/." "${PKG}/usr/share/initramfs-tools/"
-              find "${PKG}/usr/share/initramfs-tools" -type d -exec chmod 755 {} +
-              find "${PKG}/usr/share/initramfs-tools" -type f -exec chmod 644 {} +
-              chmod 755 "${PKG}/usr/share/initramfs-tools/hooks/"*
-              install -m 644 package/triggers "${PKG}/DEBIAN/triggers"
-            fi
-
-            # Power-cut hardening: the service that finishes interrupted package operations,
-            # a shorter writeback delay, and the dpkg hook that makes the read-only /boot
-            # writable while dpkg runs (a conffile, so local changes are kept).
-            if [ -d "${overlay_dir}usr/lib/systemd/system" ]; then
-              mkdir -p "${PKG}/usr/lib/systemd/system"
-              install -m 644 "${overlay_dir}usr/lib/systemd/system/"*.service "${PKG}/usr/lib/systemd/system/"
-              # and their timers (of-update's) and sockets (usb-write's)
-              for unit in "${overlay_dir}usr/lib/systemd/system/"*.timer "${overlay_dir}usr/lib/systemd/system/"*.socket; do
-                [ -f "$unit" ] && install -m 644 "$unit" "${PKG}/usr/lib/systemd/system/"
-              done
-              # Drop-ins for units other things create (xinit.service.d, ...).
-              for dropin in "${overlay_dir}usr/lib/systemd/system/"*.service.d; do
-                [ -d "$dropin" ] || continue
-                mkdir -p "${PKG}/usr/lib/systemd/system/${dropin##*/}"
-                install -m 644 "$dropin/"*.conf "${PKG}/usr/lib/systemd/system/${dropin##*/}/"
-              done
-            fi
-            if [ -d "${overlay_dir}usr/lib/systemd/timesyncd.conf.d" ]; then
-              mkdir -p "${PKG}/usr/lib/systemd/timesyncd.conf.d"
-              install -m 644 "${overlay_dir}usr/lib/systemd/timesyncd.conf.d/"*.conf "${PKG}/usr/lib/systemd/timesyncd.conf.d/"
-            fi
-            if [ -d "${overlay_dir}usr/lib/sysctl.d" ]; then
-              mkdir -p "${PKG}/usr/lib/sysctl.d"
-              install -m 644 "${overlay_dir}usr/lib/sysctl.d/"*.conf "${PKG}/usr/lib/sysctl.d/"
-            fi
-            # The display driver loaded early, and the boot splash (the firmware's bird)
-            if [ -d "${overlay_dir}usr/lib/modules-load.d" ]; then
-              mkdir -p "${PKG}/usr/lib/modules-load.d"
-              install -m 644 "${overlay_dir}usr/lib/modules-load.d/"*.conf "${PKG}/usr/lib/modules-load.d/"
-            fi
-            if [ -d "${overlay_dir}usr/share/plymouth/themes" ]; then
-              for theme in "${overlay_dir}usr/share/plymouth/themes/"*/; do
-                mkdir -p "${PKG}/usr/share/plymouth/themes/$(basename "$theme")"
-                install -m 644 "$theme"* "${PKG}/usr/share/plymouth/themes/$(basename "$theme")/"
-              done
-            fi
-            # dpkg, apt and lm-sensors settings, as conffiles so local changes are kept: the
-            # /boot hook (openframe-boot), no translated messages (openframe-nolocale), no
-            # firmware for drivers our kernel doesn't build (openframe-unused-firmware), apt's
-            # small lists and caches (50openframe-slim), automatic updates (52openframe-updates),
-            # names for the temperature readings (sensors.d/openframe.conf), and the apps
-            # repository's pin (preferences.d/openframe-apps: ofapp-* only). Images get the
-            # same files from the overlay, so dpkg finds them identical and doesn't ask.
-            : > "${PKG}/DEBIAN/conffiles"
-            for conf in etc/dpkg/dpkg.cfg.d/openframe-boot etc/dpkg/dpkg.cfg.d/openframe-nolocale \
-                        etc/dpkg/dpkg.cfg.d/openframe-unused-firmware etc/dpkg/dpkg.cfg.d/openframe-hwdb-names \
-                        etc/apt/apt.conf.d/50openframe-slim etc/apt/apt.conf.d/52openframe-updates \
-                        etc/sensors.d/openframe.conf etc/apt/preferences.d/openframe-apps; do
-              [ -f "${overlay_dir}${conf}" ] || continue
-              mkdir -p "${PKG}/${conf%/*}"
-              install -m 644 "${overlay_dir}${conf}" "${PKG}/${conf}"
-              echo "/${conf}" >> "${PKG}/DEBIAN/conffiles"
-            done
-
-            # The settings files new images have in the boot volume's settings folder, which
-            # the postinst and of-netplan put there on older systems.
-            for f in "${overlay_dir}"boot/settings/*.txt; do
-              [ -f "$f" ] || continue
-              mkdir -p "${PKG}/usr/lib/openframe/settings"
-              install -m 644 "$f" "${PKG}/usr/lib/openframe/settings/${f##*/}"
-            done
-
-            install -m 755 package/postinst "${PKG}/DEBIAN/postinst"
-            # The preinst moves Debian's plymouth initramfs hook aside for ours (a dpkg
-            # diversion), and the postrm puts it back.
-            install -m 755 package/preinst "${PKG}/DEBIAN/preinst"
-            install -m 755 package/postrm "${PKG}/DEBIAN/postrm"
-
-            printf 'Package: openframe-scripts\nVersion: %s\nArchitecture: all\nSection: admin\nPriority: optional\nMaintainer: OpenFrame <andy@dvsn.net>\nDepends: bash, dosfstools, e2fsprogs, yq, python3-apt, unattended-upgrades, openframe-resampler, cifs-utils, dbus-broker\nDescription: OpenFrame management scripts\n Scripts for managing OpenFrame devices.\n' \
-              "${version}" > "${PKG}/DEBIAN/control"
-
-            dpkg-deb --build --root-owner-group "${PKG}"
+            # openframe-scripts, and openframe-sprite-support (what only Sprite uses), from the
+            # overlay, at the same version (package/build.sh).
+            bash package/build.sh "${overlay_dir}" "${version}" out
 
             # To the testing suite: test units take it now, every other OpenFrame once it's
             # promoted ("ok" in reply to the testing issue, promote.yml).
-            bash ci/apt-suite.sh add "${codename}-testing" "${PKG}.deb"
+            bash ci/apt-suite.sh add "${codename}-testing" out/openframe-scripts_"${version}"_all.deb \
+              out/openframe-sprite-support_"${version}"_all.deb
 
             # What's new, for of-update and Sprite's Updates tab: the owners' notes for every
             # version (commits' News: trailers), beside the pool.
             mkdir -p apt-repo/news
             bash package/version.sh "${overlay_dir}" --news > apt-repo/news/openframe-scripts.news
 
-            rm -rf "${PKG}"
+            rm -rf out
           done
 
           # The public key for new systems: the shared one once the package ships it.
@@ -337,4 +195,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ASSIGNEE: ${{ vars.TESTING_ASSIGNEE || 'andydvsn' }}   # who's told (an organisation can't be)
         run: |
-          bash ci/testing-issue.sh "openframe-scripts $(bash package/version.sh overlay-debian-trixie/) is in testing (${GITHUB_SHA::7})."
+          bash ci/testing-issue.sh "openframe-scripts and openframe-sprite-support $(bash package/version.sh overlay-debian-trixie/) are in testing (${GITHUB_SHA::7})."

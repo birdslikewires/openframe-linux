@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## of-settings v26.11.8 (24th November 2026)
+## of-settings v26.12.1 (8th December 2026)
 ##  Bundles a bunch of handy settings into one place.
 
 usage() {
@@ -17,6 +17,8 @@ usage() {
 	echo "  rootssh <enable|disable>    :  Allows password-based authentication for root over SSH."
 	echo "  splash <name>               :  Sets splash screen theme and rebuilds initramfs. No name disables."
 	echo "  timezone <timezone>         :  Sets system timezone (e.g. Europe/London). No argument shows current."
+	echo "  vanilla [--yes|--dry-run]   :  Makes this OpenFrame plain Debian with a text console, keeping"
+	echo "                                 its hardware support. Removes the touch screen interface for good."
 	echo "  xdefaults                   :  Sets OpenFrame system defaults for Xserver."
 	echo
 	exit 1
@@ -445,6 +447,16 @@ EOF
 		timedatectl set-timezone "${TIMEZONE}"
 		echo " done."
 		exit 0
+
+	;;
+
+
+	# Plain Debian with a text console: the touch screen interface, its apps and everything that
+	# only they use removed for good, keeping what makes the hardware work
+	# (/usr/lib/openframe/vanilla).
+	vanilla)
+
+		exec /usr/lib/openframe/vanilla "${@:2}"
 
 	;;
 

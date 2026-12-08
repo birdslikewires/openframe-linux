@@ -1,0 +1,207 @@
+#!/bin/bash
+## vanilla v26.12.1 (8th December 2026)
+##  'of-settings vanilla': makes this OpenFrame plain Debian, with a text console, keeping what
+##  makes the hardware work and nothing else of ours. For people who'd rather have the OpenFrame
+##  as a small Linux computer of their own than the touch screen system.
+##
+##    vanilla           says what it does and asks first
+##    vanilla --yes     does it without asking
+##    vanilla --dry-run says what it would remove, and changes nothing
+##
+##  What goes:
+##    - Sprite (the touch screen interface), its apps (ofapp-*) and their data, and its user
+##    - openframe-sprite-support: the automatic updates (of-update), the media and music
+##      folders' services, OpenFrame Flash and its copy of the system, the reset for a new
+##      owner (of-reset), the apps repository and the boot splash, with Plymouth itself
+##    - unattended-upgrades, and whatever only those needed (apt's autoremove)
+##    - the settings files only those used (interface, updates, shares and flash.txt)
+##    - sprite-ping, which told openbeak.net every hour that the unit was running. It sends one
+##      last ping first (event=vanilla), so the console stops expecting it.
+##  What stays: the kernel and the firmware (with their updates, through apt when the owner runs
+##  it), openframe-scripts (booting, power cuts, the screen and its brightness, sound, the
+##  network, SSH, and the settings folder on OF-BOOT), apt as Debian ships it (its daily timers,
+##  which install nothing by themselves), and the owner's files: /media/internal, their home
+##  folder, and any backups OpenFrame Flash made on a stick in use as a system.
+##  Then it restarts. There's no way back but writing the image to a stick again. The mark
+##  (/var/lib/openframe-scripts/vanilla) says it's done; what it did is in /var/log/of-vanilla.log.
+##
+##  Started over SSH, the work goes on as a service of its own (of-vanilla), so a dropped
+##  connection can't stop it halfway; this login shows how it's going.
+
+set -u
+
+MARK=/var/lib/openframe-scripts/vanilla
+LOG=/var/log/of-vanilla.log
+PING=/opt/sprite/libexec/sprite-ping
+SETTINGS=/boot/settings
+GONE_SETTINGS="interface.txt updates.txt shares.txt flash.txt sprite.txt"
+SELF=$(readlink -f "$0")
+
+say() { echo "vanilla: $*"; }
+
+case "${1:-}" in
+	"") ASK=1 ;;
+	--yes) ASK="" ;;
+	--dry-run) DRY=1 ;;
+	--run) RUN=1 ;;
+	*) sed -n 's/^## \{0,1\}//p' "$0"; exit 2 ;;
+esac
+
+[ "$(id -u)" -eq 0 ] || { echo "You need to run this with superuser privileges. Try 'sudo of-settings vanilla'."; exit 1; }
+
+if [ -e "$MARK" ]; then
+	echo "This OpenFrame is plain Debian already."
+	exit 0
+fi
+
+# The packages that go: Sprite and its support, the apps, Plymouth, unattended-upgrades.
+packages() {
+	dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 2>/dev/null |
+		awk '$1 ~ /^.i/ && ($2 ~ /^(openframe-sprite|openframe-sprite-support|unattended-upgrades)$/ || $2 ~ /^ofapp-/ || $2 ~ /^plymouth/) { print $2 }'
+}
+
+# The stock system's data partition, if a remote install kept it and its files haven't been
+# merged in yet: they stay there, on a partition of their own.
+stock_left() {
+	local M=/var/lib/openframe-media/stock
+	[ -f "$M" ] && [ "$(sed -n 's/^state=//p' "$M" | tail -1)" != merged ]
+}
+
+if [ -n "${DRY:-}" ]; then
+	echo "Would remove these packages, then whatever only they needed:"
+	packages | sed 's/^/  /'
+	echo "Would remove these settings files from OF-BOOT:"
+	for f in $GONE_SETTINGS; do [ -e "$SETTINGS/$f" ] && echo "  $f"; done
+	[ -e /usr/lib/openframe/flash/image.img.gz ] && echo "Would remove OpenFrame Flash's copy of the system (/usr/lib/openframe/flash)."
+	getent passwd sprite > /dev/null && echo "Would remove the user sprite and the group sprite-apps, with their data."
+	stock_left && echo "The OpenPeak system's files, not merged in yet, would stay on their own partition."
+	exit 0
+fi
+
+if [ -z "${RUN:-}" ]; then
+	if [ -e /var/lib/openframe-firmware/writing ]; then
+		echo "The firmware chip is being written. Please try again once it's finished."
+		exit 1
+	fi
+	if ! flock -n /run/of-update.lock true 2>/dev/null; then
+		echo "An update is being installed. Please try again once it's finished."
+		exit 1
+	fi
+
+	if [ -n "$ASK" ]; then
+		cat <<-EOF
+
+		This turns the OpenFrame into plain Debian, with a text console and nothing of
+		ours on top.
+
+		What goes:
+		  - the touch screen interface, its apps and everything they keep
+		  - automatic updates: apt works as Debian ships it, and nothing installs by itself
+		  - the boot splash, the photo and music folder services, OpenFrame Flash and its copy
+		    of the system, and erasing for a new owner
+		  - the hourly message to BirdsLikeWires saying this OpenFrame is running. One last
+		    message tells us it's gone vanilla, so we won't expect to hear from it again.
+
+		What stays:
+		  - our kernel and firmware, with their updates whenever you run apt
+		  - everything that makes the hardware work: the screen and its brightness, sound,
+		    Wi-Fi and Ethernet, SSH and the settings folder on OF-BOOT
+		  - your files in /media/internal and in your home folder
+
+		EOF
+		stock_left && printf '%s\n\n' "The files from the OpenPeak system haven't been moved across yet. They stay safe on their own partition, which you can mount yourself."
+		echo "There's no way back, other than writing the image to a stick again. The OpenFrame"
+		echo "restarts when it's done."
+		echo
+		[ -t 0 ] || { echo "Nobody here to answer: run 'sudo of-settings vanilla --yes' to go ahead."; exit 1; }
+		read -r -p "Type 'yes' to go vanilla: " ANSWER
+		[ "$ANSWER" = yes ] || { echo "Nothing has changed."; exit 1; }
+		echo
+	fi
+
+	# Over SSH (a login session), as a service of its own, shown here as it goes.
+	if grep -q '/session-[^/]*\.scope$' /proc/self/cgroup 2>/dev/null; then
+		: > "$LOG"
+		if systemd-run --quiet --collect --unit=of-vanilla -p StandardOutput="append:$LOG" \
+			-p StandardError="append:$LOG" "$SELF" --run; then
+			tail -n +1 -F "$LOG" 2> /dev/null &
+			TAIL=$!
+			trap 'kill $TAIL 2> /dev/null' EXIT
+			sleep 1
+			while systemctl is-active --quiet of-vanilla; do sleep 1; done
+			sleep 1
+			grep -q '^vanilla: done' "$LOG"
+			exit
+		fi
+		echo "Couldn't start as a service of its own: carrying on here."
+	fi
+	"$SELF" --run 2>&1 | tee -a "$LOG"
+	exit "${PIPESTATUS[0]}"
+fi
+
+# --- the work (--run) --------------------------------------------------------------------------
+trap '' HUP PIPE
+export DEBIAN_FRONTEND=noninteractive
+APT=(apt-get -y -q -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confold)
+
+# Not halfway through an update (of-update holds this while it runs).
+exec 9> /run/of-update.lock
+flock 9
+
+say "started $(date -u '+%Y-%m-%d %H:%M:%S') UTC"
+
+# The last ping, while it's here to send.
+if [ -x "$PING" ] && grep -q vanilla "$PING"; then
+	say "telling BirdsLikeWires this OpenFrame is going vanilla..."
+	if "$PING" vanilla; then say "told."; else say "couldn't reach openbeak.net (no network?): carrying on anyway."; fi
+fi
+
+PKGS=$(packages)
+if [ -n "$PKGS" ]; then
+	say "removing $(echo $PKGS)"
+	"${APT[@]}" purge $PKGS || { say "apt couldn't remove them: nothing else has changed. Try again, or see $LOG."; exit 1; }
+fi
+say "removing what only they needed"
+"${APT[@]}" autoremove --purge || say "apt's autoremove failed: try 'sudo apt autoremove --purge' later"
+LEFT=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' | awk '$1 == "rc" && ($2 ~ /^ofapp-/ || $2 ~ /^openframe-sprite/ || $2 ~ /^plymouth/) { print $2 }')
+[ -n "$LEFT" ] && dpkg --purge $LEFT > /dev/null
+
+# What no package owns: Sprite's user and its apps' group with their data, the image's copy of
+# itself and its list of packages (for of-reset), and the apps repository's files, should
+# anything have left them.
+say "tidying up"
+getent passwd sprite > /dev/null && userdel sprite
+getent group sprite-apps > /dev/null && groupdel sprite-apps
+rm -rf /var/lib/sprite /var/lib/sprite-apps /var/lib/private/sprite-apps /var/lib/openframe-sprite \
+	/usr/lib/openframe/flash /usr/lib/openframe/image-packages /var/lib/of-update /run/of-update
+rm -f /etc/apt/sources.list.d/openframe-apps.list /etc/apt/keyrings/openframe-apps.gpg \
+	/etc/apt/preferences.d/openframe-apps /etc/apt/apt.conf.d/52openframe-updates /etc/apt/apt.conf.d/52openframe-media
+
+# The settings folder: the files only those used, and their lines in its README.
+if [ -d "$SETTINGS" ] && /usr/lib/openframe/bootrw open; then
+	for f in $GONE_SETTINGS; do rm -f "$SETTINGS/$f" "$SETTINGS/._$f"; done
+	if [ -f "$SETTINGS/README.txt" ]; then
+		awk '/^#   (interface|updates|shares|flash)\.txt / { skip = 1; next }
+			skip && /^#                 / { next }
+			{ skip = 0; sub(/; most can be changed in Settings on the screen too\./, "."); print }' \
+			"$SETTINGS/README.txt" > "$SETTINGS/README.txt.new" && sync &&
+			mv -f "$SETTINGS/README.txt.new" "$SETTINGS/README.txt"
+	fi
+	sync
+	/usr/lib/openframe/bootrw close
+fi
+
+# boot.nsh without the splash (of-bootnsh adds it only where Plymouth is installed).
+say "booting without the splash from now on"
+/usr/local/sbin/of-bootnsh > /dev/null || say "couldn't rewrite boot.nsh: run 'sudo of-bootnsh' to try again"
+
+say "refreshing apt's lists"
+apt-get -q update > /dev/null 2>&1 || say "couldn't refresh apt's lists (no network?): 'sudo apt update' will"
+
+mkdir -p "${MARK%/*}"
+date -u '+%Y-%m-%d %H:%M:%S UTC' > "$MARK"
+sync
+say "done: this OpenFrame is plain Debian. Restarting in 10 seconds..."
+[ -n "${OF_VANILLA_NO_REBOOT:-}" ] && exit 0
+sleep 10
+systemctl reboot

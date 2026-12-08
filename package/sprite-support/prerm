@@ -1,0 +1,22 @@
+#!/bin/sh
+
+# openframe-sprite-support prerm
+#  Removed (as 'of-settings vanilla' does): its services stopped and disabled while their unit
+#  files are still there, and /media/internal's limit taken off, as nothing would keep it to the
+#  free space any more. The owner's files there stay as they are. An upgrade leaves it all be.
+
+set -e
+
+UNITS="of-update-night.timer of-update-catchup.timer of-update-schedule.service of-media.service of-media-limit.timer of-media-merge.timer of-music-shares.service of-music-shares.timer of-usb-write.socket of-flash.service"
+
+case "$1" in
+	remove)
+		if ! systemd-detect-virt -q --chroot 2>/dev/null; then
+			systemctl stop $UNITS of-media-limit.service of-media-merge.service 2>/dev/null || true
+		fi
+		systemctl disable --quiet $UNITS 2>/dev/null || true
+		/usr/lib/openframe/media unlimit > /dev/null 2>&1 || true
+		;;
+esac
+
+exit 0

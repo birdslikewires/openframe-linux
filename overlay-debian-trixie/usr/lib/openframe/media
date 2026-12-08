@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-## media v26.12.2 (6th December 2026)
+## media v26.12.3 (8th December 2026)
 ##  The OpenFrame's own storage for owners' files: /media/internal, on the internal memory. (USB drives and network shares are elsewhere, under /media/music: music-mount.)
 ##
 ##    media boot    at every start (of-media.service): makes /media/internal; on a unit that kept the stock system's data partition (a remote install from the OpenPeak system, marked in /var/lib/openframe-media/stock), mounts that partition and shows its files in /media/internal; otherwise switches on the folder's quota and sets its limit
 ##    media merge   once the system has started well, with its firmware up to date (of-media-merge.timer, three minutes after a start): the stock data partition's files are copied into /media/internal if they fit with MARGIN to spare, checked, then the partition is removed and the root grown over it (of-expand). If they don't fit, the partition stays as /media/internal's home, so nothing is lost; it's tried again at each start, in case room has been made
 ##    media limit   /media/internal's quota: what it holds plus the filesystem's free space, less MARGIN, so it can never fill the disk the system needs for its updates; what anything sees as the folder's size (df, statfs) is that limit (of-media-limit.timer, every 5 minutes, and after every apt run: 52openframe-media)
 ##    media status  what's where, for people and Settings
+##    media unlimit /media/internal's quota taken off (no limit), as openframe-sprite-support is removed: nothing keeps the limit up to date after that, and the folder becomes the owner's to use as they like
 ##
 ##  The quota is an ext4 project quota (project MEDIAPROJ, on the folder and everything in it), so the root filesystem needs the project and quota features, which images built with a kernel that has quotas get (of-imgcreate); on one without, there's no limit. Root isn't held to quotas, so whatever writes media must run as another user (apps do: each is its own); the folder belongs to the group media, which can write to it.
 ##
@@ -150,6 +151,12 @@ limit() {
 	python3 -I "$QUOTA" set "$ROOTDEV" "$MEDIAPROJ" "$lim"
 }
 
+unlimit() {
+	mountpoint -q "$MEDIA" && return 0
+	quota_ready || return 0
+	python3 -I "$QUOTA" set "$ROOTDEV" "$MEDIAPROJ" 0
+}
+
 boot() {
 	local p
 	folder
@@ -251,5 +258,6 @@ case "${1:-}" in
 	merge) merge ;;
 	limit) limit ;;
 	status) status ;;
-	*) echo "usage: media boot|merge|limit|status"; exit 2 ;;
+	unlimit) unlimit ;;
+	*) echo "usage: media boot|merge|limit|unlimit|status"; exit 2 ;;
 esac

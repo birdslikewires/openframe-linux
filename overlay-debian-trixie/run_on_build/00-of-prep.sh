@@ -27,7 +27,7 @@ DEBIAN_FRONTEND=noninteractive apt-get -y dist-upgrade
 # e2fsck-static or pango and its fonts: gone too, about 31 MB. mpg321 plays as mpg123 (an
 # alternative): Debian's mpg123 brought PulseAudio, PortAudio, JACK, NAS and OpenAL for outputs
 # nobody uses here, about 12 MB against 0.4.
-APT_SYSTEM="acpi bash-completion bc ca-certificates cloud-guest-utils curl dosfstools e2fsprogs exfatprogs firmware-realtek htop initramfs-tools inotify-tools libbsd0 libdaemon0 libedit2 liblockfile-bin liblockfile1 lm-sensors lockfile-progs lsb-release nano net-tools netplan.io openssl pciutils plymouth psmisc sudo systemd-resolved systemd-timesyncd usbutils usb-modeswitch usb-modeswitch-data unzip uuid wpasupplicant wireless-regdb wireless-tools yq zram-tools zstd"
+APT_SYSTEM="acpi bash-completion bc ca-certificates cloud-guest-utils curl dosfstools e2fsprogs exfatprogs firmware-realtek htop initramfs-tools inotify-tools libbsd0 libdaemon0 libedit2 liblockfile-bin liblockfile1 lm-sensors lockfile-progs lsb-release nano net-tools netplan.io openssl pciutils psmisc sudo systemd-resolved systemd-timesyncd usbutils usb-modeswitch usb-modeswitch-data unzip uuid wpasupplicant wireless-regdb wireless-tools yq zram-tools zstd"
 APT_AUDIO="alsa-utils libmad0 libvorbisidec1 libsoxr0 mpg321"
 # libpam-systemd gives each login its own session, so SSH connections are closed cleanly at poweroff.
 APT_SSH="ssh openssh-server libpam-systemd"
@@ -246,11 +246,14 @@ rm -f /var/lib/openframe-firmware/pending
 echo
 
 # sprite, the touch shell (birdslikewires/openframe-sprite, published into the
-# linux.openbeak.net repository by sprite.yml). Its postinst takes tty1 from the login
-# prompt, so the image starts into sprite; the login prompt is still there over SSH, and
-# comes back on tty1 if sprite is removed or keeps failing.
+# linux.openbeak.net repository by sprite.yml), and openframe-sprite-support, the scripts
+# only it uses (automatic updates, the media folders, OpenFrame Flash, the boot splash with
+# Plymouth, the apps repository), named as well as Sprite depends on it. Sprite's postinst
+# takes tty1 from the login prompt, so the image starts into sprite; the login prompt is
+# still there over SSH, and comes back on tty1 if sprite is removed or keeps failing.
+# 'of-settings vanilla' removes both, for plain Debian.
 echo "Installing sprite..."
-apt-get install -y openframe-sprite
+apt-get install -y openframe-sprite openframe-sprite-support
 echo
 
 # The testing suites were for building only (see TESTLIST above).
