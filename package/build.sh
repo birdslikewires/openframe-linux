@@ -213,6 +213,9 @@ for p in "${SUPPORT[@]}"; do
 done
 find "$PKG" -depth -type d -empty -delete
 for f in postinst prerm postrm; do install -m 755 "package/sprite-support/$f" "$SPKG/DEBIAN/$f"; done
+# The initrd is rebuilt after the postinst has chosen the splash theme, and again on removal, so
+# the bird goes in and comes out with the package (Plymouth's own rebuild runs before the theme's set).
+install -m 644 package/sprite-support/triggers "$SPKG/DEBIAN/triggers"
 
 cat > "$PKG/DEBIAN/control" <<CONTROL
 Package: openframe-scripts

@@ -70,6 +70,8 @@ echo backup > /var/lib/openframe-flash/backups/unit1/mmc.img.gz
 check "the stand-in starts with plymouth, python3-apt and cifs-utils" \
 	'installed plymouth && installed python3-apt && installed cifs-utils'
 check "openframe-sprite-support set the boot splash" '[ "$(plymouth-set-default-theme)" = openframe ]'
+check "openframe-sprite-support rebuilds the initrd after choosing the splash" \
+	'grep -qx "activate-noawait update-initramfs" /var/lib/dpkg/info/openframe-sprite-support.triggers'
 check "Debian's Plymouth hook is the one moved aside, and ours runs it without looping" \
 	'! grep -q "^REAL=" /usr/lib/openframe/plymouth-hook.distrib && timeout 20 /usr/share/initramfs-tools/hooks/plymouth prereqs > /dev/null'
 
