@@ -1,13 +1,13 @@
 Package: openframe-scripts
-Version: 26.12.11
+Version: 26.12.12
 Architecture: all
 Maintainer: OpenFrame <andy@dvsn.net>
 Depends: bash, dosfstools, e2fsprogs, yq, openframe-resampler, dbus-broker
-Filename: pool/trixie-testing/openframe-scripts_26.12.11_all.deb
-Size: 282554
-MD5sum: d86f17c69194a2844a58a9ae163bbc3d
-SHA1: b65c4d34d67ae3e19febbc2c76d0ba60e3a406fa
-SHA256: fcc6db019aa22ed6c4ec9895beb7267b7377cf40895fb249786d5df2a95afc66
+Filename: pool/trixie-testing/openframe-scripts_26.12.12_all.deb
+Size: 282812
+MD5sum: 24b6ef73aef9290c1bc8601da95cb719
+SHA1: b5289abfcca231ebf0f25592789df15f7dbce306
+SHA256: 8707efc1a8ad5fa8ac2599118f1bf3d343e581a001fa09076961391ffc694a9c
 Section: admin
 Priority: optional
 Description: OpenFrame management scripts
@@ -36,17 +36,17 @@ Description: Sprite, the OpenFrame touch shell
  prompt back.
 
 Package: openframe-sprite-support
-Version: 26.12.11
+Version: 26.12.12
 Architecture: all
 Maintainer: OpenFrame <andy@dvsn.net>
-Depends: openframe-scripts (= 26.12.11), plymouth, python3-apt, cifs-utils, curl
-Breaks: openframe-scripts (<< 26.12.11)
-Replaces: openframe-scripts (<< 26.12.11)
-Filename: pool/trixie-testing/openframe-sprite-support_26.12.11_all.deb
-Size: 61636
-MD5sum: 1acc419c166e28e16586d841eb8547ae
-SHA1: 3f1f810c9d7cdac43186e4e9ad1ad6f785b9e0fb
-SHA256: 96fe9a50ed2b8a929012b380127823e178b9b0d3939a9f4916614b4a2b33af9a
+Depends: openframe-scripts (= 26.12.12), plymouth, python3-apt, cifs-utils, curl
+Breaks: openframe-scripts (<< 26.12.12)
+Replaces: openframe-scripts (<< 26.12.12)
+Filename: pool/trixie-testing/openframe-sprite-support_26.12.12_all.deb
+Size: 61642
+MD5sum: 92264f4d26fd23d53ae5654552eeb726
+SHA1: 4b6c95f2af4ffa6a66d40760f4191b0c81d408fc
+SHA256: 72cb80d0ae1f9941f20cb086fa9673c7fd5ff64a29e101b41d9594a7d99ed154
 Section: admin
 Priority: optional
 Description: OpenFrame scripts for Sprite, the touch shell
