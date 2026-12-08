@@ -185,8 +185,9 @@ for conf in etc/dpkg/dpkg.cfg.d/openframe-boot etc/dpkg/dpkg.cfg.d/openframe-nol
   echo "/${conf}" >> "${PKG}/DEBIAN/conffiles"
 done
 
-# The settings files new images have in the boot volume's settings folder, which
-# the postinst and of-netplan put there on older systems.
+# The settings files new images have in the boot volume's settings folder, kept in the
+# package too as templates for what writes one where there's none (of-netplan, of-audio and
+# openframe-sprite-support's postinst, say).
 for f in "${overlay_dir}"boot/settings/*.txt; do
   [ -f "$f" ] || continue
   mkdir -p "${PKG}/usr/lib/openframe/settings"
