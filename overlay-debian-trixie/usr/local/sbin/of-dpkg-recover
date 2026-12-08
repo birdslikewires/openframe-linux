@@ -1,6 +1,6 @@
 #!/bin/sh
 
-## of-dpkg-recover v26.11.4 (16th November 2026)
+## of-dpkg-recover v26.12.1 (8th December 2026)
 ##  Finishes package operations that a power cut interrupted. A half-installed
 ##  package leaves dpkg refusing to do anything else until it's dealt with, which
 ##  nobody is likely to do on an OpenFrame. Run at every boot by
@@ -13,6 +13,11 @@
 ##  the journaled root) say it's done. The .deb comes from apt's cache if it's still
 ##  there. If not (OpenFrame images keep the cache in RAM), it's downloaded once the
 ##  network is up, by of-dpkg-recover-online.service running 'of-dpkg-recover online'.
+##
+##  The interface (openframe-sprite) without openframe-sprite-support gets it back the same
+##  way. When the two became separate packages, an upgrade unpacked the new openframe-scripts
+##  (which no longer has the updater) before openframe-sprite-support, so a power cut in
+##  between left a unit that could never update itself again.
 
 PENDING="/var/lib/of-dpkg-recover/download"
 
@@ -55,6 +60,14 @@ unfinished() {
 		grep -qE '^Status: [a-z]+ (reinstreq [a-z-]+|ok (half-installed|unpacked|half-configured|triggers-awaited|triggers-pending))$' \
 			/var/lib/dpkg/status 2>/dev/null
 }
+
+# The interface without the package it depends on, which has the updater: queued to be
+# installed (by .list: a package dpkg has unpacked has one).
+if [ -e /var/lib/dpkg/info/openframe-sprite.list ] && [ ! -e /var/lib/dpkg/info/openframe-sprite-support.list ]; then
+	mkdir -p "${PENDING%/*}"
+	grep -q '^openframe-sprite-support ' "$PENDING" 2>/dev/null ||
+		echo "openframe-sprite-support $(dpkg-query -W -f='${Version}' openframe-scripts 2>/dev/null)" >> "$PENDING"
+fi
 
 if unfinished || [ -s "$PENDING" ]; then
 	echo "An interrupted package operation was found; finishing it."
