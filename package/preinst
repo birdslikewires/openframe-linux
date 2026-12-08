@@ -6,12 +6,29 @@
 #  first, to /usr/lib/openframe/plymouth-hook.distrib, by a dpkg diversion, so this
 #  package can install its own in its place and plymouth updates go on updating Debian's.
 #  The postrm puts it back if this package is removed.
+#  Only Debian's is moved aside. An image build copies its overlay, this hook included, into
+#  place before installing any package, and Plymouth now comes after this package (with
+#  openframe-sprite-support), so the file there can be this package's own hook. Moved aside as
+#  if it were Debian's, it would run itself, over and over, at every initrd build (an image
+#  build hung there, 8 December 2026). So a copy of ours there goes instead, as does one already
+#  moved aside.
 
 set -e
+
+HOOK=/usr/share/initramfs-tools/hooks/plymouth
+DISTRIB=/usr/lib/openframe/plymouth-hook.distrib
+
+ours() {
+	grep -qs "^REAL=$DISTRIB" "$1"
+}
 
 case "$1" in
 	install|upgrade)
 		mkdir -p /usr/lib/openframe
+		ours "$DISTRIB" && rm -f "$DISTRIB"
+		if ! dpkg-divert --list "$HOOK" | grep -q openframe-scripts; then
+			ours "$HOOK" && rm -f "$HOOK"
+		fi
 		dpkg-divert --package openframe-scripts --quiet --rename \
 			--divert /usr/lib/openframe/plymouth-hook.distrib \
 			--add /usr/share/initramfs-tools/hooks/plymouth

@@ -15,8 +15,10 @@
 
 REAL=/usr/lib/openframe/plymouth-hook.distrib
 
-# No plymouth installed: nothing to add to the initrd.
+# No plymouth installed: nothing to add to the initrd. Nor if what's there is a copy of this
+# hook, not Debian's (see openframe-scripts' preinst): it would only run itself again.
 [ -x "$REAL" ] || exit 0
+grep -q '^REAL=/usr/lib/openframe/plymouth-hook.distrib' "$REAL" && exit 0
 
 case "$1" in
 	prereqs) exec "$REAL" "$@" ;;

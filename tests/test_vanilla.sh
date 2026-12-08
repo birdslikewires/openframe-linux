@@ -44,7 +44,14 @@ stub openframe-sprite "openframe-sprite-support, x11-xkb-utils" opt/sprite/libex
 # (event=vanilla)
 echo "$*" >> /tmp/pinged'
 stub ofapp-demo "openframe-sprite"
-apt-get -qq install -y ./openframe-resampler.deb ./openframe-scripts_26.12.99_all.deb ./openframe-sprite-support_26.12.99_all.deb \
+# As an image build has it: the overlay's copy of our Plymouth initramfs hook in place before any
+# package, and Plymouth installed only after openframe-scripts (with openframe-sprite-support).
+mkdir -p /usr/share/initramfs-tools/hooks
+cp "$O/usr/share/initramfs-tools/hooks/plymouth" /usr/share/initramfs-tools/hooks/plymouth
+apt-get -qq install -y ./openframe-resampler.deb ./openframe-scripts_26.12.99_all.deb > "$W/install.log" 2>&1 ||
+	{ bad "installing openframe-scripts" "$(cat "$W/install.log")"; exit 1; }
+check "our hook isn't moved aside as if it were Debian's" '[ ! -e /usr/lib/openframe/plymouth-hook.distrib ]'
+apt-get -qq install -y ./openframe-scripts_26.12.99_all.deb ./openframe-sprite-support_26.12.99_all.deb \
 	./openframe-sprite.deb ./ofapp-demo.deb unattended-upgrades > "$W/install.log" 2>&1 ||
 	{ bad "installing the stand-in OpenFrame" "$(cat "$W/install.log")"; exit 1; }
 # What image builds and Sprite leave: the image copy and package list, Sprite's user and its
@@ -63,6 +70,8 @@ echo backup > /var/lib/openframe-flash/backups/unit1/mmc.img.gz
 check "the stand-in starts with plymouth, python3-apt and cifs-utils" \
 	'installed plymouth && installed python3-apt && installed cifs-utils'
 check "openframe-sprite-support set the boot splash" '[ "$(plymouth-set-default-theme)" = openframe ]'
+check "Debian's Plymouth hook is the one moved aside, and ours runs it without looping" \
+	'! grep -q "^REAL=" /usr/lib/openframe/plymouth-hook.distrib && timeout 20 /usr/share/initramfs-tools/hooks/plymouth prereqs > /dev/null'
 
 # --- a dry run ---------------------------------------------------------------------------------
 BEFORE=$(dpkg -l | md5sum)
