@@ -182,6 +182,12 @@ if [ -n "$PKGS" ]; then
 	say "removing $(echo $PKGS)"
 	"${APT[@]}" purge $PKGS || { say "apt couldn't remove them all. Try again, or see $LOG."; exit 1; }
 fi
+# The console's cursor, for the login prompt Sprite's removal brings back to tty1: Sprite's
+# start-up line hid it (vt.global_cursor_default=0), and that line is only gone from the next
+# start. The default for this one put back, and the cursor shown on the console now.
+echo 1 > /sys/module/vt/parameters/global_cursor_default 2> /dev/null
+printf '\033[?25h' > /dev/tty1 2> /dev/null || true
+
 say "removing what only they needed"
 "${APT[@]}" autoremove --purge || say "apt's autoremove failed: try 'sudo apt autoremove --purge' later"
 LEFT=$(packages)
