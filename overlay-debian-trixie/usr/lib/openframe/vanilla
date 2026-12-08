@@ -23,7 +23,8 @@
 ##  which install nothing by themselves), and the owner's files: /media/internal, their home
 ##  folder, and any backups OpenFrame Flash made on a stick in use as a system.
 ##  Then it restarts. There's no way back but writing the image to a stick again. The mark
-##  (/var/lib/openframe-scripts/vanilla) says it's done; what it did is in /var/log/of-vanilla.log.
+##  (/var/lib/openframe-scripts/vanilla) says it's done; what it did is in
+##  /var/lib/openframe-scripts/vanilla.log (not /var/log, which starts empty at every boot).
 ##
 ##  Started over SSH, the work goes on as a service of its own (of-vanilla), so a dropped
 ##  connection can't stop it halfway; this login shows how it's going.
@@ -31,7 +32,7 @@
 set -u
 
 MARK=/var/lib/openframe-scripts/vanilla
-LOG=/var/log/of-vanilla.log
+LOG=/var/lib/openframe-scripts/vanilla.log
 PING=/opt/sprite/libexec/sprite-ping
 SETTINGS=/boot/settings
 GRUBCFG=/boot/grub.cfg
@@ -40,13 +41,18 @@ SELF=$(readlink -f "$0")
 
 say() { echo "vanilla: $*"; }
 
-case "${1:-}" in
-	"") ASK=1 ;;
-	--yes) ASK="" ;;
-	--dry-run) DRY=1 ;;
-	--run) RUN=1 ;;
-	*) sed -n 's/^## \{0,1\}//p' "$0"; exit 2 ;;
-esac
+# Every option is read, so a dry run asked for anywhere stays one. --run is the work itself,
+# started only by this script (OF_VANILLA_RUN), never by hand: it asks nothing and checks nothing.
+ASK=1 DRY="" RUN=""
+for A in "$@"; do
+	case "$A" in
+		--yes) ASK="" ;;
+		--dry-run) DRY=1 ;;
+		--run) [ "${OF_VANILLA_RUN:-}" = 1 ] && RUN=1 || { echo "--run is for this script's own use."; exit 2; } ;;
+		*) sed -n 's/^## \{0,1\}//p' "$0"; exit 2 ;;
+	esac
+done
+[ -n "$DRY" ] && RUN=""
 
 [ "$(id -u)" -eq 0 ] || { echo "You need to run this with superuser privileges. Try 'sudo of-settings vanilla'."; exit 1; }
 
@@ -55,10 +61,12 @@ if [ -e "$MARK" ]; then
 	exit 0
 fi
 
-# The packages that go: Sprite and its support, the apps, Plymouth, unattended-upgrades.
+# The packages that go: Sprite and its support, the apps, Plymouth, unattended-upgrades. In
+# any state dpkg knows them in (half-installed or with only their settings left too), so a run
+# a power cut stopped is finished by the next.
 packages() {
 	dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 2>/dev/null |
-		awk '$1 ~ /^.i/ && ($2 ~ /^(openframe-sprite|openframe-sprite-support|unattended-upgrades)$/ || $2 ~ /^ofapp-/ || $2 ~ /^plymouth/) { print $2 }'
+		awk 'substr($1, 2, 1) != "n" && ($2 ~ /^(openframe-sprite|openframe-sprite-support|unattended-upgrades)$/ || $2 ~ /^ofapp-/ || $2 ~ /^plymouth/) { print $2 }'
 }
 
 # The stock system's data partition, if a remote install kept it and its files haven't been
@@ -125,21 +133,25 @@ if [ -z "${RUN:-}" ]; then
 
 	# Over SSH (a login session), as a service of its own, shown here as it goes.
 	if grep -q '/session-[^/]*\.scope$' /proc/self/cgroup 2>/dev/null; then
+		mkdir -p "${LOG%/*}"
 		: > "$LOG"
-		if systemd-run --quiet --collect --unit=of-vanilla -p StandardOutput="append:$LOG" \
+		if systemd-run --quiet --collect --unit=of-vanilla -E OF_VANILLA_RUN=1 -p StandardOutput="append:$LOG" \
 			-p StandardError="append:$LOG" "$SELF" --run; then
 			tail -n +1 -F "$LOG" 2> /dev/null &
 			TAIL=$!
 			trap 'kill $TAIL 2> /dev/null' EXIT
 			sleep 1
-			while systemctl is-active --quiet of-vanilla; do sleep 1; done
+			# (until the service has gone, not just a moment it didn't answer)
+			while [ "$(systemctl show -p LoadState --value of-vanilla 2>/dev/null)" = loaded ] &&
+				! systemctl is-failed --quiet of-vanilla; do sleep 1; done
 			sleep 1
 			grep -q '^vanilla: done' "$LOG"
 			exit
 		fi
 		echo "Couldn't start as a service of its own: carrying on here."
 	fi
-	"$SELF" --run 2>&1 | tee -a "$LOG"
+	mkdir -p "${LOG%/*}"
+	OF_VANILLA_RUN=1 "$SELF" --run 2>&1 | tee -a "$LOG"
 	exit "${PIPESTATUS[0]}"
 fi
 
@@ -154,42 +166,59 @@ flock 9
 
 say "started $(date -u '+%Y-%m-%d %H:%M:%S') UTC"
 
-# The last ping, while it's here to send.
+# The last ping, while it's here to send. The hourly one stopped first, so it can't follow this
+# one and have the console expect the unit again.
+systemctl stop sprite-ping.timer sprite-ping.service 2> /dev/null || true
 if [ -x "$PING" ] && grep -q vanilla "$PING"; then
 	say "telling BirdsLikeWires this OpenFrame is going vanilla..."
 	if "$PING" vanilla; then say "told."; else say "couldn't reach openbeak.net (no network?): carrying on anyway."; fi
 fi
 
+# Anything a power cut left unfinished, finished first, or apt refuses to do anything.
+dpkg --force-confold --configure -a > /dev/null 2>&1 || true
+
 PKGS=$(packages)
 if [ -n "$PKGS" ]; then
 	say "removing $(echo $PKGS)"
-	"${APT[@]}" purge $PKGS || { say "apt couldn't remove them: nothing else has changed. Try again, or see $LOG."; exit 1; }
+	"${APT[@]}" purge $PKGS || { say "apt couldn't remove them all. Try again, or see $LOG."; exit 1; }
 fi
 say "removing what only they needed"
 "${APT[@]}" autoremove --purge || say "apt's autoremove failed: try 'sudo apt autoremove --purge' later"
-LEFT=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' | awk '$1 == "rc" && ($2 ~ /^ofapp-/ || $2 ~ /^openframe-sprite/ || $2 ~ /^plymouth/) { print $2 }')
+LEFT=$(packages)
 [ -n "$LEFT" ] && dpkg --purge $LEFT > /dev/null
+LEFT=$(packages)
+[ -z "$LEFT" ] || { say "these are still installed: $(echo $LEFT). Try again, or see $LOG."; exit 1; }
 
 # What no package owns: Sprite's user and its apps' group with their data, the image's copy of
 # itself and its list of packages (for of-reset), and the apps repository's files, should
 # anything have left them.
 say "tidying up"
-getent passwd sprite > /dev/null && userdel sprite
-getent group sprite-apps > /dev/null && groupdel sprite-apps
+if getent passwd sprite > /dev/null; then
+	# (userdel refuses while any of its processes is left)
+	pkill -KILL -u sprite 2> /dev/null && sleep 1
+	userdel sprite || say "couldn't remove the user sprite: 'sudo userdel sprite' will"
+fi
+getent group sprite-apps > /dev/null && { groupdel sprite-apps || say "couldn't remove the group sprite-apps"; }
 rm -rf /var/lib/sprite /var/lib/sprite-apps /var/lib/private/sprite-apps /var/lib/openframe-sprite \
-	/usr/lib/openframe/flash /usr/lib/openframe/image-packages /var/lib/of-update /run/of-update
+	/usr/lib/openframe/flash /usr/lib/openframe/image-packages /var/lib/of-update /run/of-update \
+	/etc/systemd/system/of-update-night.timer.d
+# (the music folder, if nothing's mounted in it; the group media stays, as /media/internal is its)
+find /media/music -xdev -depth -type d -empty -delete 2> /dev/null
+systemctl daemon-reload 2> /dev/null || true
 rm -f /etc/apt/sources.list.d/openframe-apps.list /etc/apt/keyrings/openframe-apps.gpg \
 	/etc/apt/preferences.d/openframe-apps /etc/apt/apt.conf.d/52openframe-updates /etc/apt/apt.conf.d/52openframe-media
 
 # The settings folder: the files only those used, and their lines in its README.
-if [ -d "$SETTINGS" ] && /usr/lib/openframe/bootrw open; then
+if [ -d "$SETTINGS" ] && ! /usr/lib/openframe/bootrw open; then
+	say "couldn't make OF-BOOT writable: its settings files and start-up line are as they were"
+elif [ -d "$SETTINGS" ]; then
 	for f in $GONE_SETTINGS; do rm -f "$SETTINGS/$f" "$SETTINGS/._$f"; done
 	if [ -f "$SETTINGS/README.txt" ]; then
 		awk '/^#   (interface|updates|shares|flash)\.txt / { skip = 1; next }
 			skip && /^#                 / { next }
 			{ skip = 0; sub(/; most can be changed in Settings on the screen too\./, "."); print }' \
 			"$SETTINGS/README.txt" > "$SETTINGS/README.txt.new" && sync &&
-			mv -f "$SETTINGS/README.txt.new" "$SETTINGS/README.txt"
+			mv -f "$SETTINGS/README.txt.new" "$SETTINGS/README.txt" || rm -f "$SETTINGS/README.txt.new"
 	fi
 	sync
 	/usr/lib/openframe/bootrw close
@@ -210,9 +239,6 @@ fi
 # boot.nsh from that, without the splash (of-bootnsh adds it only where Plymouth is installed).
 say "booting with the start-up messages from now on"
 /usr/local/sbin/of-bootnsh > /dev/null || say "couldn't rewrite boot.nsh: run 'sudo of-bootnsh' to try again"
-
-say "refreshing apt's lists"
-apt-get -q update > /dev/null 2>&1 || say "couldn't refresh apt's lists (no network?): 'sudo apt update' will"
 
 mkdir -p "${MARK%/*}"
 date -u '+%Y-%m-%d %H:%M:%S UTC' > "$MARK"

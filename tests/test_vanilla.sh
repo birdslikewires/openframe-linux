@@ -44,6 +44,10 @@ stub openframe-sprite "openframe-sprite-support, x11-xkb-utils" opt/sprite/libex
 # (event=vanilla)
 echo "$*" >> /tmp/pinged'
 stub ofapp-demo "openframe-sprite"
+# An app a power cut caught being set up (its postinst fails, so it's left half-configured).
+stub ofapp-half "openframe-sprite"
+printf '#!/bin/sh\nexit 1\n' > ofapp-half/DEBIAN/postinst && chmod 755 ofapp-half/DEBIAN/postinst
+dpkg-deb -b --root-owner-group ofapp-half ofapp-half.deb > /dev/null
 # As an image build has it: the overlay's copy of our Plymouth initramfs hook in place before any
 # package, and Plymouth installed only after openframe-scripts (with openframe-sprite-support).
 mkdir -p /usr/share/initramfs-tools/hooks
@@ -83,15 +87,22 @@ check "a dry run lists what goes" 'grep -q openframe-sprite-support <<< "$DRY" &
 check "a dry run changes nothing" '[ "$(dpkg -l | md5sum)" = "$BEFORE" ] && [ ! -e /tmp/pinged ] && [ -e /boot/settings/interface.txt ] && grep -qw quiet /boot/grub.cfg'
 check "a dry run says the start-up messages will show" 'grep -q "start-up messages" <<< "$DRY"' "$DRY"
 
+OUT=$(of-settings vanilla --yes --dry-run 2>&1)
+check "a dry run asked for after --yes is still a dry run" '[ "$(dpkg -l | md5sum)" = "$BEFORE" ] && [ ! -e /tmp/pinged ]' "$OUT"
+OUT=$(/usr/lib/openframe/vanilla --run 2>&1)
+check "the work can't be started by hand, unasked" '[ "$(dpkg -l | md5sum)" = "$BEFORE" ] && grep -q "own use" <<< "$OUT"' "$OUT"
+
 # --- asked with nobody to answer ---------------------------------------------------------------
 OUT=$(of-settings vanilla < /dev/null 2>&1)
 check "with nobody to answer, it stops" 'grep -q -- "--yes" <<< "$OUT" && installed openframe-sprite' "$OUT"
 
 # --- the real one ------------------------------------------------------------------------------
+dpkg -i ofapp-half.deb > /dev/null 2>&1
+check "the half-set-up app is half-configured" 'dpkg -l ofapp-half | grep -q "^iF"' "$(dpkg -l ofapp-half | tail -1)"
 OUT=$(OF_VANILLA_NO_REBOOT=1 of-settings vanilla --yes 2>&1)
 echo "$OUT" > "$W/vanilla.log"
 check "the last ping says vanilla" 'grep -qx vanilla /tmp/pinged' "$OUT"
-for p in openframe-sprite openframe-sprite-support ofapp-demo plymouth unattended-upgrades python3-apt cifs-utils x11-xkb-utils; do
+for p in openframe-sprite openframe-sprite-support ofapp-demo ofapp-half plymouth unattended-upgrades python3-apt cifs-utils x11-xkb-utils; do
 	check "$p is gone, settings and all" '! known '"$p" "$(dpkg -l "$p" 2>&1 | tail -1)"
 done
 check "openframe-scripts stays, whole" 'installed openframe-scripts && [ -z "$(dpkg --verify openframe-scripts 2>&1)" ]' "$(dpkg --verify openframe-scripts 2>&1)"
@@ -114,7 +125,7 @@ check "the README lists only what's left" \
 	'! grep -qE "(interface|updates|shares|flash)\.txt|on the screen" <<< "$README" && grep -q "wifi.txt" <<< "$README" && grep -q "ssh.txt" <<< "$README" && grep -q "explains itself inside\.$" <<< "$README"' "$README"
 check "the owner's files stay" '[ "$(cat /media/internal/photos/a.jpg)" = picture ] && [ -e /var/lib/openframe-flash/backups/unit1/mmc.img.gz ]'
 check "it's marked done" '[ -s /var/lib/openframe-scripts/vanilla ]'
-check "what it did is in the log" 'grep -q "plain Debian" /var/log/of-vanilla.log'
+check "what it did is in the log" 'grep -q "plain Debian" /var/lib/openframe-scripts/vanilla.log'
 
 OUT=$(of-settings vanilla --yes 2>&1)
 check "asked again, it says it's done already" 'grep -q "plain Debian already" <<< "$OUT"' "$OUT"
