@@ -11,7 +11,9 @@
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 if [ "$(id -u)" -ne 0 ] || [ ! -e /.dockerenv ]; then
-	exec docker run --rm --platform linux/386 -v "$HERE:/src:ro" i386/debian:trixie bash /src/tests/test_vanilla.sh
+	# (Docker's default seccomp filter on GitHub's runners stops i386 programs looking up names.)
+	exec docker run --rm --security-opt seccomp=unconfined --platform linux/386 -v "$HERE:/src:ro" \
+		i386/debian:trixie bash /src/tests/test_vanilla.sh
 fi
 FAILS=0
 ok() { echo "ok   $1"; }
@@ -23,7 +25,7 @@ export DEBIAN_FRONTEND=noninteractive
 O=/src/overlay-debian-trixie
 W=$(mktemp -d)
 
-apt-get -qq update > /dev/null
+apt-get -qq --error-on=any update > /dev/null || { echo "FAIL apt-get update (no network?)"; exit 1; }
 
 # The packages: this repository's two, and stand-ins for the rest.
 cd /src && bash package/build.sh "$O" 26.12.99 "$W" > /dev/null || { echo "FAIL package/build.sh"; exit 1; }
