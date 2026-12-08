@@ -1,10 +1,12 @@
 #!/bin/sh
 
 # openframe-sprite-support postinst
-#  On its first install, as an image is built: the services Sprite and its apps rely on,
-#  started where there's a system running (not in an image's chroot). The owner's settings
-#  files for them go into OF-BOOT/settings if they aren't there. Disabling any of them
-#  afterwards sticks, as only the first install enables them.
+#  Once per system, as an image is built: the services Sprite and its apps rely on, started
+#  where there's a system running (not in an image's chroot). The owner's settings files for
+#  them go into OF-BOOT/settings if they aren't there. Each step leaves a marker in
+#  /var/lib/openframe-scripts, so disabling any of them afterwards sticks. The markers are
+#  the ones openframe-scripts used when these were part of it, so a unit that had them from
+#  there keeps what its owner chose.
 #    - automatic updates (of-update) at the owner's quiet time (updates.txt) and after a start
 #      that follows a long gap, in place of apt's own daily timers (52openframe-updates turns
 #      their jobs off too)
@@ -36,38 +38,71 @@ settings_file() {
 		mv -f "/boot/settings/$1.new" "/boot/settings/$1" && sync || true
 }
 
+# Marks a step done for this system; true if it was done already.
+done_before() {
+	[ -e "/var/lib/openframe-scripts/$1" ] && return 0
+	mkdir -p /var/lib/openframe-scripts
+	touch "/var/lib/openframe-scripts/$1"
+	return 1
+}
+
 case "$1" in
 	configure)
-		if [ -z "$2" ]; then
-			getent group media > /dev/null || groupadd -r media
+		getent group media > /dev/null || groupadd -r media
+		# (systemd told of this package's units before any is started)
+		in_chroot || systemctl daemon-reload 2>/dev/null || true
+
+		# Automatic updates in place of apt's own daily timers, at the owner's quiet time.
+		if ! done_before auto-updates-default; then
 			systemctl disable --quiet apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
-			systemctl enable --quiet of-update-night.timer of-update-catchup.timer of-update-schedule.service \
-				of-media.service of-media-limit.timer of-media-merge.timer \
-				of-music-shares.service of-music-shares.timer of-usb-write.socket of-flash.service 2>/dev/null || true
-			settings_file updates.txt
-			settings_file shares.txt
-
-			if command -v plymouth-set-default-theme > /dev/null 2>&1; then
-				plymouth-set-default-theme openframe 2>/dev/null || true
-			fi
-
-			if [ ! -e "$APPSLIST" ] && [ -d /etc/apt/sources.list.d ]; then
-				mkdir -p /etc/apt/keyrings
-				install -m 644 "$APPSKEY" "$APPSKR"
-				CODENAME=$(. /etc/os-release && echo "${VERSION_CODENAME:-trixie}")
-				echo "deb [signed-by=$APPSKR] https://apps.openbeak.net/ ${CODENAME} main" > "$APPSLIST"
-			fi
-
+			systemctl enable --quiet of-update-night.timer of-update-catchup.timer 2>/dev/null || true
 			if ! in_chroot; then
-				systemctl daemon-reload 2>/dev/null || true
 				systemctl stop apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
-				systemctl start of-update-night.timer of-media.service of-media-limit.timer \
-					of-music-shares.timer of-usb-write.socket 2>/dev/null || true
-				/usr/local/sbin/of-update schedule 2>/dev/null || true
+				systemctl start of-update-night.timer 2>/dev/null || true
+			fi
+		fi
+		if ! done_before update-time-default; then
+			systemctl enable --quiet of-update-schedule.service 2>/dev/null || true
+			settings_file updates.txt
+			in_chroot || /usr/local/sbin/of-update schedule 2>/dev/null || true
+		fi
+
+		# The owner's media folder, music from USB drives and shares, and writing to USB drives.
+		if ! done_before media-default; then
+			systemctl enable --quiet of-media.service of-media-limit.timer of-media-merge.timer 2>/dev/null || true
+			in_chroot || systemctl start of-media.service of-media-limit.timer 2>/dev/null || true
+		fi
+		if ! done_before music-default; then
+			systemctl enable --quiet of-music-shares.service of-music-shares.timer 2>/dev/null || true
+			settings_file shares.txt
+			if ! in_chroot; then
+				systemctl start of-music-shares.timer 2>/dev/null || true
 				udevadm control --reload 2>/dev/null || true
 				# a drive already plugged in is mounted now (udev's rule does the rest as they come)
 				udevadm trigger --subsystem-match=block --property-match=ID_BUS=usb --action=add 2>/dev/null || true
 			fi
+		fi
+		if ! done_before usb-write-default; then
+			systemctl enable --quiet of-usb-write.socket 2>/dev/null || true
+			in_chroot || systemctl start of-usb-write.socket 2>/dev/null || true
+		fi
+
+		# OpenFrame Flash's start-up service.
+		if ! done_before flash-service-default; then
+			systemctl enable --quiet of-flash.service 2>/dev/null || true
+		fi
+
+		# The boot splash.
+		if ! done_before splash-default && command -v plymouth-set-default-theme > /dev/null 2>&1; then
+			plymouth-set-default-theme openframe 2>/dev/null || true
+		fi
+
+		# The apps repository. Removing its list afterwards keeps it removed.
+		if ! done_before apps-repo-default && [ ! -e "$APPSLIST" ] && [ -d /etc/apt/sources.list.d ]; then
+			mkdir -p /etc/apt/keyrings
+			install -m 644 "$APPSKEY" "$APPSKR"
+			CODENAME=$(. /etc/os-release && echo "${VERSION_CODENAME:-trixie}")
+			echo "deb [signed-by=$APPSKR] https://apps.openbeak.net/ ${CODENAME} main" > "$APPSLIST"
 		fi
 
 		if [ -f "$APPSKR" ] && ! cmp -s "$APPSKEY" "$APPSKR"; then
