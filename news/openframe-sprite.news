@@ -1,3 +1,4 @@
+26.12.25	Services with settings of their own have a cog beside their switch in Settings, Services. Shairport Sync's is the name AirPlay shows, which can now differ from the OpenFrame's.
 26.12.24	Installing an app from the Shop no longer fails for a while after the OpenFrame restarts.
 26.12.22	With an app playing, such as Radio, changing the sound output carries on with what it was playing, and opening Radio with AirPlay playing waits for AirPlay to finish.
 26.12.20	Restarting or switching off no longer shows a moment of text before the bird.
