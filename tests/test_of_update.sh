@@ -421,6 +421,41 @@ grep -qx "time=15:00" /boot/settings/updates.txt && grep -q "^## Updates" /boot/
 [ ! -e "$DROP" ] && ok "back to 03:00: the drop-in goes" || bad "back to 03:00: the drop-in goes"
 "$U" set-time 3pm >/dev/null 2>&1 && bad "set-time refuses what isn't a time" || ok "set-time refuses what isn't a time"
 
+# Automatic updates off (updates.txt's automatic=no): the night's run and the catch-up look for nothing, and restart for nothing; asked for, it all still works.
+reset
+printf 'time=03:00\nautomatic=no\n' > /boot/settings/updates.txt
+echo 1 > /tmp/PENDING; touch /run/reboot-required
+"$U" run night >/dev/null 2>&1
+! grep -qE "of-update-apt|apt-get|systemctl reboot" /tmp/calls && ok "automatic off: the night's run looks for nothing, and doesn't restart" ||
+	bad "automatic off: the night's run looks for nothing, and doesn't restart" "$(cat /tmp/calls)"
+"$U" run catchup >/dev/null 2>&1
+! grep -qE "of-update-apt|apt-get" /tmp/calls && ok "automatic off: nor does the catch-up" || bad "automatic off: nor does the catch-up" "$(cat /tmp/calls)"
+[ "$(field automatic)" = no ] && ok "status says automatic=no" || bad "status says automatic=no" "$("$U" status)"
+"$U" run now >/dev/null 2>&1
+grep -q "^of-update-apt upgrade" /tmp/calls && ok "automatic off: Update now still updates" || bad "automatic off: Update now still updates" "$(cat /tmp/calls)"
+: > /tmp/calls; "$U" check >/dev/null 2>&1
+grep -q "^of-update-apt" /tmp/calls && ok "automatic off: Check now still looks" || bad "automatic off: Check now still looks" "$(cat /tmp/calls)"
+for v in "AUTOMATIC = Off" 'automatic="no"' "automatic=false\r"; do
+	printf "time=03:00\n$v\n" > /boot/settings/updates.txt
+	[ "$(field automatic)" = no ] || bad "'$v' reads as off" "$(field automatic)"
+done
+ok "off reads however it's written"
+printf 'time=11:00\n Automatic = no\n# a note\n' > /boot/settings/updates.txt
+"$U" set-auto yes >/dev/null 2>&1
+[ "$(field automatic)" = yes ] && grep -qx "automatic=yes" /boot/settings/updates.txt && grep -qx "time=11:00" /boot/settings/updates.txt && grep -qx "# a note" /boot/settings/updates.txt &&
+	[ "$(grep -ci automatic /boot/settings/updates.txt)" = 1 ] && ok "set-auto yes rewrites the line, keeping the rest" || bad "set-auto yes rewrites the line, keeping the rest" "$(cat /boot/settings/updates.txt)"
+reset; "$U" run night >/dev/null 2>&1
+grep -q "^of-update-apt upgrade" /tmp/calls && ok "automatic on again: the night's run updates" || bad "automatic on again: the night's run updates" "$(cat /tmp/calls)"
+printf 'time=11:00\n' > /boot/settings/updates.txt
+"$U" set-auto no >/dev/null 2>&1
+grep -qx "automatic=no" /boot/settings/updates.txt && grep -qx "time=11:00" /boot/settings/updates.txt && ok "set-auto adds the line when there's none" || bad "set-auto adds the line when there's none" "$(cat /boot/settings/updates.txt)"
+rm /boot/settings/updates.txt
+"$U" set-auto no >/dev/null 2>&1
+grep -qx "automatic=no" /boot/settings/updates.txt && grep -qx "time=03:00" /boot/settings/updates.txt && grep -q "^## Updates" /boot/settings/updates.txt &&
+	ok "with no updates.txt, set-auto writes the template's" || bad "with no updates.txt, set-auto writes the template's" "$(cat /boot/settings/updates.txt)"
+"$U" set-auto maybe >/dev/null 2>&1 && bad "set-auto refuses anything but yes or no" || ok "set-auto refuses anything but yes or no"
+rm -f /boot/settings/updates.txt
+
 # What's held back counts as waiting, so Check now says so (and Update now says why).
 reset
 echo 2 > /tmp/PENDING; echo pkg2 > /tmp/UU_KEEP; echo openframe-scripts > /tmp/KEPT_REMOVES

@@ -6,3 +6,9 @@
 # on the screen, under Updates. A whole hour, 24-hour clock: 11:00 for 11am, 15:00 for 3pm.
 
 time=03:00
+
+# Whether the OpenFrame looks for updates and installs them by itself. With no, nothing is
+# looked for or installed until you tap Check now or Update now in Settings, under Updates,
+# so security fixes wait until then too. Also changed in Settings on the screen.
+
+automatic=yes

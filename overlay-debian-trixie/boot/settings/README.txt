@@ -10,7 +10,7 @@
 #                  and screen off.
 #   backlight.txt  How automatic brightness follows the room.
 #   audio.txt      Where the sound goes (a USB DAC, say).
-#   updates.txt    When the OpenFrame installs its updates.
+#   updates.txt    When the OpenFrame installs its updates, and whether it does so by itself.
 #   ssh.txt        Signing in from another computer (SSH).
 #   flash.txt      Installing a fresh system onto the internal memory.
 #   test.txt       Taking OpenBeak's updates before they're released.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## of-update v26.11.6 (26th November 2026)
+## of-update v26.12.1 (8th December 2026)
 ##  Keeps the OpenFrame up to date by itself: Debian's updates, and OpenBeak's (Sprite,
 ##  these scripts, the kernel and the firmware), worked out and installed by of-update-apt
 ##  (/usr/lib/openframe, through python-apt, with the settings in
@@ -11,7 +11,9 @@
 ##        Everything is downloaded before anything is installed, so a download that's cut
 ##        off costs nothing; a power cut while installing is finished by of-dpkg-recover at
 ##        the next start, and mend puts right anything still missing. Run by of-update@.service:
-##        "night" from of-update-night.timer, at the owner's quiet time (updates.txt, below),
+##        Neither the night's run nor the catch-up does anything with automatic updates off
+##        (updates.txt's automatic=no, Sprite's Settings): then nothing looks for updates until
+##        someone asks. "night" from of-update-night.timer, at the owner's quiet time (updates.txt, below),
 ##        which then restarts the unit if an update needs it, now or earlier in the day;
 ##        "catchup" from of-update-catchup.timer, ten minutes after each start, which does
 ##        nothing unless the last good run was over 20 hours ago, so a unit that's only on now
@@ -25,13 +27,16 @@
 ##        unit's own (of-update-schedule.service, at each start).
 ##    of-update set-time HH:MM
 ##        Writes that time to updates.txt and sets the timer to it (Sprite's Settings).
+##    of-update set-auto yes|no
+##        Writes whether updates are looked for and installed by themselves (automatic=) to
+##        updates.txt (Sprite's Settings).
 ##    of-update check
 ##        Fetch the package lists and count what's waiting, without installing.
 ##    of-update status
 ##        key=value lines, for Sprite's helper: state (idle, checking, preparing, downloading,
 ##        installing), since, kind (check or update: which this run is), percent (how far
 ##        this state has got, where that can be measured), last (the last good run), result
-##        (ok or failed), message,
+##        (ok or failed), message, automatic (yes, or no when updates wait to be asked for),
 ##        pending (updates waiting at the last look), checked (when that was), and
 ##        restart=yes when an installed update takes effect only after a restart; notice, for a
 ##        fortnight after apps had to be removed to finish an update (which ones). Then the
@@ -88,6 +93,31 @@ update_time() {
 	else
 		echo "$DEFAULT_TIME"
 	fi
+}
+
+# Whether updates are looked for and installed by themselves: yes unless updates.txt says automatic=no.
+automatic() {
+	! grep -qiE '^[[:space:]]*automatic[[:space:]]*=[[:space:]]*"?(no|off|false|0)"?[[:space:]]*$' "$TIMEFILE" 2>/dev/null
+}
+
+# Sets KEY=VALUE in updates.txt on OF-BOOT, keeping the rest (from the image's copy if there's none yet).
+set_setting() {
+	local key=$1 val=$2 NEWF
+	NEWF=$(mktemp)
+	if [ -r "$TIMEFILE" ] && grep -qiE "^[[:space:]]*$key[[:space:]]*=" "$TIMEFILE"; then
+		awk -v k="$key" -v v="$val" '{ l = tolower($0); sub(/^[ \t]+/, "", l) } l ~ ("^" k "[ \t]*=") { print k "=" v; next } { print }' "$TIMEFILE" > "$NEWF"
+	elif [ -r "$TIMEFILE" ]; then
+		{ cat "$TIMEFILE"; echo "$key=$val"; } > "$NEWF"
+	elif [ -r /usr/lib/openframe/settings/updates.txt ] && grep -q "^$key=" /usr/lib/openframe/settings/updates.txt; then
+		sed -E "s/^$key=.*/$key=$val/" /usr/lib/openframe/settings/updates.txt > "$NEWF"
+	else
+		echo "$key=$val" > "$NEWF"
+	fi
+	/usr/lib/openframe/bootrw open && cp "$NEWF" "$TIMEFILE.new" && sync && mv -f "$TIMEFILE.new" "$TIMEFILE" && sync
+	local rc=$?
+	/usr/lib/openframe/bootrw close
+	rm -f "$NEWF"
+	return $rc
 }
 
 log() { echo "of-update: $*"; }
@@ -309,6 +339,11 @@ case "${1:-}" in
 run)
 	REASON="${2:-now}"
 	case "$REASON" in night|catchup|now) ;; *) echo "usage: of-update run night|catchup|now" >&2; exit 2 ;; esac
+	# Automatic updates off: only when someone asks (now), and no restart at the quiet time either
+	if [ "$REASON" != now ] && ! automatic; then
+		log "automatic updates are off (automatic=no in $TIMEFILE): nothing looked for"
+		exit 0
+	fi
 	if [ "$REASON" = catchup ]; then
 		LAST=$(get last)
 		if half_done; then
@@ -391,18 +426,13 @@ schedule)
 	;;
 set-time)
 	[[ "${2:-}" =~ ^([01][0-9]|2[0-3]):([0-5][0-9])$ ]] || { echo "usage: of-update set-time HH:MM" >&2; exit 2; }
-	NEWF=$(mktemp)
-	if [ -r "$TIMEFILE" ] && grep -qi '^[[:space:]]*time[[:space:]]*=' "$TIMEFILE"; then
-		sed -E "s/^[[:space:]]*[Tt][Ii][Mm][Ee][[:space:]]*=.*/time=$2/" "$TIMEFILE" > "$NEWF"
-	elif [ -r /usr/lib/openframe/settings/updates.txt ]; then
-		sed -E "s/^time=.*/time=$2/" /usr/lib/openframe/settings/updates.txt > "$NEWF"
-	else
-		echo "time=$2" > "$NEWF"
-	fi
-	/usr/lib/openframe/bootrw open && cp "$NEWF" "$TIMEFILE.new" && sync && mv -f "$TIMEFILE.new" "$TIMEFILE" && sync
-	/usr/lib/openframe/bootrw close
-	rm -f "$NEWF"
+	set_setting time "$2" || exit 1
 	"$0" schedule
+	;;
+set-auto)
+	case "${2:-}" in yes|no) ;; *) echo "usage: of-update set-auto yes|no" >&2; exit 2 ;; esac
+	set_setting automatic "$2" || exit 1
+	log "automatic updates $( [ "$2" = yes ] && echo on || echo off)"
 	;;
 check)
 	exec 9>"$LOCK"
@@ -447,6 +477,7 @@ status)
 	echo "restart=$( [ -e /run/reboot-required ] && echo yes || echo no)"
 	echo "firmware=$(grep -qx openframe-firmware /run/reboot-required.pkgs 2>/dev/null && echo pending || echo no)"
 	echo "time=$(update_time)"
+	echo "automatic=$(automatic && echo yes || echo no)"
 	if [ -s "$LIST" ]; then
 		# Each update, and whether it's in yet (its version now installed), or half in (unpacked,
 		# not configured yet: partial=, so even one package shows progress).
