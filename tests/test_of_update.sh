@@ -187,6 +187,13 @@ sed -i 's/sleep 60/sleep 0/' "$U" # (no waiting between tries here)
 [ "$(field result)" = failed ] && [ "$(field message)" = "the update servers couldn't be reached" ] && [ "$(field last)" = "$LAST" ] &&
 	ok "and say so, keeping the last good run" || bad "and say so, keeping the last good run" "$("$U" status)"
 [ "$(grep -c "^of-update-apt lists" /tmp/calls)" = 3 ] && ok "after three tries" || bad "after three tries" "$(cat /tmp/calls)"
+# a check that reaches them afterwards clears it (the failure was only about reaching them),
+# keeping the last good run; the updates found are what's shown
+rm -f /tmp/UPDATE_FAIL
+echo 3 > /tmp/PENDING
+"$U" check >/dev/null 2>&1
+[ "$(field result)" != failed ] && [ -z "$(field message)" ] && [ "$(field pending)" = 3 ] && [ "$(field last)" = "$LAST" ] &&
+	ok "a check that reaches the servers clears their failure" || bad "a check that reaches the servers clears their failure" "$("$U" status)"
 # a crash fetching the lists (no E: lines, not exit 100) is a failure, not "only a testing suite missing"
 reset
 LAST=$(field last)
@@ -206,6 +213,10 @@ touch /tmp/INSTALL_FAIL
 "$U" run now >/dev/null 2>&1
 [ "$(field result)" = failed ] && [ "$(field message)" = "some updates didn't install" ] && [ "$(field pending)" = 2 ] &&
 	ok "a failed install is recorded, the updates still waiting" || bad "a failed install is recorded, the updates still waiting" "$("$U" status)"
+rm -f /tmp/INSTALL_FAIL
+"$U" check >/dev/null 2>&1
+[ "$(field result)" = failed ] && [ "$(field message)" = "some updates didn't install" ] &&
+	ok "but a check leaves any other failure" || bad "but a check leaves any other failure" "$("$U" status)"
 reset
 "$U" run now >/dev/null 2>&1
 [ "$(field result)" = ok ] && [ -z "$(field message)" ] && ok "a good run clears the failure" || bad "a good run clears the failure" "$("$U" status)"

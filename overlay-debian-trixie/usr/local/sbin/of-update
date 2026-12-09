@@ -78,6 +78,7 @@ APTHELPER="${OF_UPDATE_APT:-/usr/lib/openframe/of-update-apt}"
 ARCHIVES="/var/cache/apt/archives"
 NEWSDIR="$VARDIR/news"
 CATCHUP_AFTER=$(( 20 * 3600 ))
+UNREACHED="the update servers couldn't be reached" # a check that reaches them clears it
 FRESH=$(( 15 * 60 ))       # lists this new (since this start) aren't looked at again for "now"
 APTSOURCES="${OF_UPDATE_APTSOURCES:-/etc/apt}" # (unless the sources there changed since)
 TIMEFILE="/boot/settings/updates.txt"
@@ -375,7 +376,7 @@ run)
 		set_state preparing
 	else
 		set_state checking
-		lists || fail "the update servers couldn't be reached"
+		lists || fail "$UNREACHED"
 	fi
 	set_state preparing
 	MEND_WHY=""
@@ -444,7 +445,11 @@ check)
 	KIND=check
 	trap 'set_state idle' EXIT
 	set_state checking
-	lists || fail "the update servers couldn't be reached"
+	lists || fail "$UNREACHED"
+	# Reached them: a last update that failed only because it couldn't is no longer the news (left,
+	# the screen showed "didn't work" beside this check's time, as if the check had failed). Any
+	# other failure stays until an update works, as a check doesn't show it's put right.
+	[ "$(get result)" = failed ] && [ "$(get message)" = "$UNREACHED" ] && put "result=ok" "message="
 	# half installed (see mend): nothing can be worked out until it's put right, which is
 	# Update now's to do (a check changes nothing); never "up to date"
 	if half_done; then
