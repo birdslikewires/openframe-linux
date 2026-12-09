@@ -102,19 +102,23 @@ automatic() {
 
 # Sets KEY=VALUE in updates.txt on OF-BOOT, keeping the rest (from the image's copy if there's none yet).
 set_setting() {
-	local key=$1 val=$2 NEWF
-	NEWF=$(mktemp)
+	local key=$1 val=$2 NEWF rc
+	NEWF=$(mktemp) || return 1
 	if [ -r "$TIMEFILE" ] && grep -qiE "^[[:space:]]*$key[[:space:]]*=" "$TIMEFILE"; then
-		awk -v k="$key" -v v="$val" '{ l = tolower($0); sub(/^[ \t]+/, "", l) } l ~ ("^" k "[ \t]*=") { print k "=" v; next } { print }' "$TIMEFILE" > "$NEWF"
+		awk -v k="$key" -v v="$val" '{ l = tolower($0); sub(/^[ \t]+/, "", l) } l ~ ("^" k "[ \t]*=") { print k "=" v; next } { print }' "$TIMEFILE" > "$NEWF" || { rm -f "$NEWF"; return 1; }
 	elif [ -r "$TIMEFILE" ]; then
-		{ cat "$TIMEFILE"; echo "$key=$val"; } > "$NEWF"
+		# (a new line of its own, even after a last line with no newline)
+		{ cat "$TIMEFILE"; [ -s "$TIMEFILE" ] && [ -n "$(tail -c 1 "$TIMEFILE")" ] && echo; echo "$key=$val"; } > "$NEWF" || { rm -f "$NEWF"; return 1; }
 	elif [ -r /usr/lib/openframe/settings/updates.txt ] && grep -q "^$key=" /usr/lib/openframe/settings/updates.txt; then
-		sed -E "s/^$key=.*/$key=$val/" /usr/lib/openframe/settings/updates.txt > "$NEWF"
+		sed -E "s/^$key=.*/$key=$val/" /usr/lib/openframe/settings/updates.txt > "$NEWF" || { rm -f "$NEWF"; return 1; }
 	else
 		echo "$key=$val" > "$NEWF"
 	fi
-	/usr/lib/openframe/bootrw open && cp "$NEWF" "$TIMEFILE.new" && sync && mv -f "$TIMEFILE.new" "$TIMEFILE" && sync
-	local rc=$?
+	# (never an empty file in place of the owner's: something went wrong making it)
+	[ -s "$NEWF" ] && grep -qx "$key=$val" "$NEWF" || { rm -f "$NEWF"; return 1; }
+	/usr/lib/openframe/bootrw open || { rm -f "$NEWF"; return 1; }
+	cp "$NEWF" "$TIMEFILE.new" && sync && mv -f "$TIMEFILE.new" "$TIMEFILE" && sync
+	rc=$?
 	/usr/lib/openframe/bootrw close
 	rm -f "$NEWF"
 	return $rc

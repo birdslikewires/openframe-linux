@@ -449,6 +449,15 @@ grep -q "^of-update-apt upgrade" /tmp/calls && ok "automatic on again: the night
 printf 'time=11:00\n' > /boot/settings/updates.txt
 "$U" set-auto no >/dev/null 2>&1
 grep -qx "automatic=no" /boot/settings/updates.txt && grep -qx "time=11:00" /boot/settings/updates.txt && ok "set-auto adds the line when there's none" || bad "set-auto adds the line when there's none" "$(cat /boot/settings/updates.txt)"
+printf 'time=11:00' > /boot/settings/updates.txt
+"$U" set-auto no >/dev/null 2>&1
+grep -qx "automatic=no" /boot/settings/updates.txt && grep -qx "time=11:00" /boot/settings/updates.txt && [ "$(field automatic)" = no ] && [ "$(field time)" = 11:00 ] &&
+	ok "set-auto adds its line after a last line with no newline" || bad "set-auto adds its line after a last line with no newline" "$(cat /boot/settings/updates.txt)"
+printf '#!/bin/sh\n[ "$1" = open ] && exit 1\nexit 0\n' > /usr/lib/openframe/bootrw
+printf 'time=11:00\nautomatic=no\n' > /boot/settings/updates.txt
+"$U" set-auto yes >/dev/null 2>&1 && bad "set-auto says so when OF-BOOT can't be opened" || ok "set-auto says so when OF-BOOT can't be opened"
+grep -qx "automatic=no" /boot/settings/updates.txt && ok "and leaves the file as it was" || bad "and leaves the file as it was" "$(cat /boot/settings/updates.txt)"
+printf '#!/bin/sh\nexit 0\n' > /usr/lib/openframe/bootrw
 rm /boot/settings/updates.txt
 "$U" set-auto no >/dev/null 2>&1
 grep -qx "automatic=no" /boot/settings/updates.txt && grep -qx "time=03:00" /boot/settings/updates.txt && grep -q "^## Updates" /boot/settings/updates.txt &&
