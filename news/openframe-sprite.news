@@ -1,3 +1,9 @@
+26.12.35	Opening Settings > Updates no longer checks for updates by itself. Tap Check now to look.
+26.12.34	You can now turn off the OpenFrame's check-in messages in Settings > About. Firmware updates are held while they're off.
+26.12.33	About lists the open source software the OpenFrame is built on, with their licences.
+26.12.31	A tile you're moving on the home screen stays under your finger, however soon you start dragging it.
+26.12.28	The OpenFrame offers to update older firmware, and only does it when you say so.
+26.12.28	Firmware we don't recognise can be sent to us for a look, from About.
 26.12.27	Updates lists the system's parts as one, as System.
 26.12.25	Services with settings of their own have a cog beside their switch in Settings, Services. Shairport Sync's is the name AirPlay shows, which can now differ from the OpenFrame's.
 26.12.24	Installing an app from the Shop no longer fails for a while after the OpenFrame restarts.
