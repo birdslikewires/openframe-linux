@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-## media v26.12.3 (8th December 2026)
+## media v26.12.4 (9th December 2026)
 ##  The OpenFrame's own storage for owners' files: /media/internal, on the internal memory. (USB drives and network shares are elsewhere, under /media/music: music-mount.)
 ##
 ##    media boot    at every start (of-media.service): makes /media/internal; on a unit that kept the stock system's data partition (a remote install from the OpenPeak system, marked in /var/lib/openframe-media/stock), mounts that partition and shows its files in /media/internal; otherwise switches on the folder's quota and sets its limit
 ##    media merge   once the system has started well, with its firmware up to date (of-media-merge.timer, three minutes after a start): the stock data partition's files are copied into /media/internal if they fit with MARGIN to spare, checked, then the partition is removed and the root grown over it (of-expand). If they don't fit, the partition stays as /media/internal's home, so nothing is lost; it's tried again at each start, in case room has been made
-##    media limit   /media/internal's quota: what it holds plus the filesystem's free space, less MARGIN, so it can never fill the disk the system needs for its updates; what anything sees as the folder's size (df, statfs) is that limit (of-media-limit.timer, every 5 minutes, and after every apt run: 52openframe-media)
+##    media limit   /media/internal's quota: what it holds plus the filesystem's free space, less MARGIN, so it can never fill the disk the system needs for its updates, and never more than CAP (but never less than it holds: what's there stays, and nothing more goes in till it's under); what anything sees as the folder's size (df, statfs) is that limit (of-media-limit.timer, every 5 minutes, and after every apt run: 52openframe-media)
 ##    media status  what's where, for people and Settings
 ##    media unlimit /media/internal's quota taken off (no limit), as openframe-sprite-support is removed: nothing keeps the limit up to date after that, and the folder becomes the owner's to use as they like
 ##
@@ -20,6 +20,7 @@ MARK=$STATE/stock
 STOCKMNT=/run/openframe-media/stock
 MEDIAPROJ=4242
 MARGIN=$((256 * 1024))   # KiB kept free for the system: updates, the kernel kept to fall back on, logs
+CAP=$((64 * 1024))       # KiB at most for owners' files here: Photos' pictures, kept at the screen's size (about 60 KB each); music and video stay on USB drives and network shares, so the system and its apps have the internal memory
 COPYSLACK=$((32 * 1024)) # KiB left free while the stock files are copied in, before the partition they came from is added
 QUOTA=/usr/lib/openframe/media-quota
 LOCK=/run/openframe-media.lock
@@ -148,6 +149,7 @@ limit() {
 	used=$(python3 -I "$QUOTA" used "$ROOTDEV" "$MEDIAPROJ") || return 1
 	avail=$(df --output=avail -k / | tail -1 | tr -d ' ')
 	lim=$(( used + (avail > MARGIN ? avail - MARGIN : 0) ))
+	[ "$lim" -gt "$CAP" ] && lim=$(( used > CAP ? used : CAP ))
 	python3 -I "$QUOTA" set "$ROOTDEV" "$MEDIAPROJ" "$lim"
 }
 
@@ -244,7 +246,7 @@ status() {
 	if mountpoint -q "$MEDIA"; then
 		echo "on: the stock data partition"
 	elif quota_ready; then
-		echo "limit: $(python3 -I "$QUOTA" limit "$ROOTDEV" "$MEDIAPROJ" 2>/dev/null) KiB, used: $(python3 -I "$QUOTA" used "$ROOTDEV" "$MEDIAPROJ" 2>/dev/null) KiB, margin: $MARGIN KiB"
+		echo "limit: $(python3 -I "$QUOTA" limit "$ROOTDEV" "$MEDIAPROJ" 2>/dev/null) KiB, used: $(python3 -I "$QUOTA" used "$ROOTDEV" "$MEDIAPROJ" 2>/dev/null) KiB, margin: $MARGIN KiB, at most: $CAP KiB"
 	else
 		echo "limit: none (the root filesystem has no project quotas)"
 	fi
