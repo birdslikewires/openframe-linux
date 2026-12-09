@@ -1,3 +1,4 @@
+26.12.20	You can now turn off automatic updates in Settings > Updates. The OpenFrame then only looks for updates when you ask.
 26.12.7	An update started just after a new release no longer fails to download.
 26.12.6	Photos from the old OpenPeak software appear in Photos, while music and other files stay where they were.
 26.12.5	Photos from the old OpenPeak software can now be moved and deleted like any others.

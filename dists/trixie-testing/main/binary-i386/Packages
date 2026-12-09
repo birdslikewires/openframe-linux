@@ -1,3 +1,19 @@
+Package: openframe-scripts
+Version: 26.12.21
+Architecture: all
+Maintainer: OpenFrame <andy@dvsn.net>
+Depends: bash, dosfstools, e2fsprogs, yq, openframe-resampler, dbus-broker
+Filename: pool/trixie-testing/openframe-scripts_26.12.21_all.deb
+Size: 278680
+MD5sum: e2b31268e7fe3b11c543628b2a9aa389
+SHA1: d52c05da67504ed7747dd8c834f409c1d2738af6
+SHA256: 66ccc36fe0ceaebf413970333f3a73d99750991d6aad3d07792a73dcc23c5ceb
+Section: admin
+Priority: optional
+Description: OpenFrame management scripts
+ Scripts for managing OpenFrame devices: booting, power cuts, the screen, sound, the
+ network and the settings folder on OF-BOOT.
+
 Package: openframe-sprite
 Version: 26.12.40
 Architecture: i386
@@ -18,4 +34,24 @@ Description: Sprite, the OpenFrame touch shell
  shell (LVGL) in one program, with Xwayland for X11 and SDL apps, built without Mesa.
  Installing it puts sprite on tty1 in place of the login prompt; removing it puts the
  prompt back.
+
+Package: openframe-sprite-support
+Version: 26.12.21
+Architecture: all
+Maintainer: OpenFrame <andy@dvsn.net>
+Depends: openframe-scripts (= 26.12.21), plymouth, python3-apt, cifs-utils, curl
+Breaks: openframe-scripts (<< 26.12.21)
+Replaces: openframe-scripts (<< 26.12.21)
+Filename: pool/trixie-testing/openframe-sprite-support_26.12.21_all.deb
+Size: 62492
+MD5sum: cae96d63fb6867b014db4215bf7a5f24
+SHA1: 374a4e0b81bda18025b2d010196d62ecb949e1e8
+SHA256: fc521110c57c8ed104638e6e77c52a1a5f1f60bf2213daedfefe87c52088e60a
+Section: admin
+Priority: optional
+Description: OpenFrame scripts for Sprite, the touch shell
+ The parts of the OpenFrame scripts that only Sprite and its apps use: automatic updates,
+ the owner's media and music folders, OpenFrame Flash, erasing for the next owner, the
+ boot splash and the apps repository. Sprite depends on it. Removing both
+ ('of-settings vanilla') leaves plain Debian on OpenFrame hardware.
 
