@@ -1,3 +1,6 @@
+26.12.46	Tapping the dark screen now lights it straight onto the photo or Now Playing it went off on.
+26.12.45	The photo screensaver no longer flashes the clock as the screen goes off or wakes, and now takes over from Now Playing when Now Playing isn't your screensaver.
+26.12.44	In Settings > Updates, the list of waiting updates is evenly spaced.
 26.12.35	Opening Settings > Updates no longer checks for updates by itself. Tap Check now to look.
 26.12.34	You can now turn off the OpenFrame's check-in messages in Settings > About. Firmware updates are held while they're off.
 26.12.33	About lists the open source software the OpenFrame is built on, with their licences.
