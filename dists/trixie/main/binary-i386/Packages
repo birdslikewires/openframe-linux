@@ -42,15 +42,15 @@ Description: OpenFrame's sample rate converter for ALSA
  mixer, say), in place of ALSA's own linear converter.
 
 Package: openframe-scripts
-Version: 26.12.23
+Version: 26.12.25
 Architecture: all
 Maintainer: OpenFrame <andy@dvsn.net>
 Depends: bash, dosfstools, e2fsprogs, yq, openframe-resampler, dbus-broker
-Filename: pool/trixie/openframe-scripts_26.12.23_all.deb
-Size: 278682
-MD5sum: 6534c9e3003900e7878107f1ec19be25
-SHA1: fbb9986bd0f4d42eb4ea1023d6e6001e30d0cee0
-SHA256: 90925d2d72634eb55d834f8b87da84cad717d6b8503c591d67b17dbbdab59def
+Filename: pool/trixie/openframe-scripts_26.12.25_all.deb
+Size: 278832
+MD5sum: bb9fdc57aa2d81b798c0d023d7f3e67e
+SHA1: 5eb4cbe0827dcf49e5bceaa16154f3d36d0df6db
+SHA256: 111bea9dd5452643a48da3b1cea5d0039a6ea4c55a146cb03a6c4ddbbc459b05
 Section: admin
 Priority: optional
 Description: OpenFrame management scripts
@@ -58,16 +58,16 @@ Description: OpenFrame management scripts
  network and the settings folder on OF-BOOT.
 
 Package: openframe-sprite
-Version: 26.12.50
+Version: 26.12.53
 Architecture: i386
 Maintainer: OpenFrame Project <noreply@openbeak.net>
 Installed-Size: 7964
 Depends: libasound2t64 (>= 1.0.16), libbsd0 (>= 0.7.0), libc6 (>= 2.38), libdisplay-info2 (>= 0.2.0), libdrm2 (>= 2.4.119), libinput10 (>= 1.26.0), libjpeg62-turbo (>= 1.3.1), libliftoff0 (>= 0.4.1), libmd0 (>= 0.0.0), libpixman-1-0 (>= 0.30.0), libpng16-16t64 (>= 1.6.46), libseat1 (>= 0.5.0), libudev1 (>= 183), libwayland-client0 (>= 1.20.0), libwayland-server0 (>= 1.22.0), libxau6 (>= 1:1.0.11), libxcb-composite0, libxcb-errors0 (>= 1.0.1), libxcb-ewmh2 (>= 0.4.2), libxcb-icccm4 (>= 0.4.2), libxcb-render0, libxcb-res0 (>= 1.10), libxcb-xfixes0 (>= 1.15), libxcb1, libxcvt0 (>= 0.1.0), libxdmcp6, libxfont2 (>= 1:2.0.1), libxkbcommon0 (>= 0.5.0), libxshmfence1, x11-xkb-utils, xkb-data, libx11-6, libxext6, libxcursor1, libxfixes3, libxi6, libxrandr2, libxss1, libasound2t64, openframe-scripts (>= 26.11.180), openframe-sprite-support, curl, iproute2
-Filename: pool/trixie/openframe-sprite_26.12.50_i386.deb
-Size: 2565448
-MD5sum: a41239a688dc6a60d9795a8c1384ac3b
-SHA1: 7114a48e4d4f6c9cace0ef907e494c43e636ded2
-SHA256: dba2b224726fea145e4d20a5d7b133988d9c50c26d36c24ee2b079cc56991cc1
+Filename: pool/trixie/openframe-sprite_26.12.53_i386.deb
+Size: 2566304
+MD5sum: af394b8159c0a2d55a2cd43b79d7a5e0
+SHA1: 69945504c9cc104d415a445236de45b2d7a736c3
+SHA256: f07a86c49dc07074e9abf9011fd66bec2d06ce6275de2c8484584dc1c7792f7c
 Section: x11
 Priority: optional
 Homepage: https://github.com/birdslikewires/openframe-sprite
@@ -79,17 +79,17 @@ Description: Sprite, the OpenFrame touch shell
  prompt back.
 
 Package: openframe-sprite-support
-Version: 26.12.23
+Version: 26.12.25
 Architecture: all
 Maintainer: OpenFrame <andy@dvsn.net>
-Depends: openframe-scripts (= 26.12.23), plymouth, python3-apt, cifs-utils, curl
-Breaks: openframe-scripts (<< 26.12.23)
-Replaces: openframe-scripts (<< 26.12.23)
-Filename: pool/trixie/openframe-sprite-support_26.12.23_all.deb
-Size: 62778
-MD5sum: 6fca21ab7a029316857466b077d1024b
-SHA1: 70f4afb42245b5b4fb30e4b356aebc5edbc3231e
-SHA256: e9510a16927cafc4571458d4bdcc89d60343bd33944d649ecfa7835f243c8de7
+Depends: openframe-scripts (= 26.12.25), plymouth, python3-apt, cifs-utils, curl
+Breaks: openframe-scripts (<< 26.12.25)
+Replaces: openframe-scripts (<< 26.12.25)
+Filename: pool/trixie/openframe-sprite-support_26.12.25_all.deb
+Size: 62766
+MD5sum: 493b9831ffe7f3a93c00eb9269fd5475
+SHA1: cafdd81efbfba99b4f22912c2f7e25c051ef02cb
+SHA256: 84efba219e76bb1dd309e89c5f92d7fd5b6cc8b8140b47c0ad638a6d1bd6886d
 Section: admin
 Priority: optional
 Description: OpenFrame scripts for Sprite, the touch shell
