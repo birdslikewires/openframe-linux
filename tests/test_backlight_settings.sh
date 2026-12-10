@@ -28,7 +28,7 @@ cp "$T" $C
 bash $B set min=10 max=80 off_below=0 || bad "set runs"
 [ "$(bash $B settings | tr '\n' ' ')" = "min=10 max=80 off_below=0 " ] && ok "set changes them" || bad "set changes them" "$(bash $B settings; cat $C)"
 grep -qx "min=10" $C && ! grep -q "^#min=" $C && ok "the template's commented line is the one changed" || bad "the template's commented line is the one changed" "$(cat $C)"
-[ "$(grep -v '^\(min\|max\|off_below\)=' $C)" = "$(grep -v '^#\(min\|max\|off_below\)=' "$T")" ] &&
+[ "$(grep -v '^\(min\|max\|off_below\)=' $C)" = "$(grep -v '^#\?\(min\|max\|off_below\)=' "$T")" ] &&
 	ok "every note and other setting stays" || bad "every note and other setting stays" "$(diff "$T" $C)"
 bash $B set max=60
 [ "$(grep -c '^max=' $C)" = 1 ] && grep -qx "max=60" $C && grep -qx "min=10" $C && ok "set again: one line, the rest kept" || bad "set again: one line, the rest kept" "$(cat $C)"

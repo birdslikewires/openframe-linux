@@ -2,16 +2,20 @@
 
 # Remove the '#' in front of the variable to change a setting.
 
+# How the screen starts, until its brightness is first set on the screen: start=auto for
+# automatic brightness. Without it, the screen stays at the level it has.
+start=auto
+
 # Room light at which the screen is fully bright (a lit room is about 20).
 # Lower makes every level brighter.
 #full=600
 
 # The screen turns off when the room is darker than this (0: never off).
-#off_below=1
+off_below=0
 
 # Brightness limits, in percent.
-#min=0
-#max=100
+min=22
+max=100
 
 # Night hours (24-hour clock), and night brightness as a percentage of day.
 #night_start=22

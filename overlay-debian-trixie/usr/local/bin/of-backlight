@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## of-backlight v26.11.16 (26th November 2026) by Andrew Davison
+## of-backlight v26.12.1 (10th December 2026) by Andrew Davison
 ##  Backlight control with fading for OpenFrame, and automatic brightness from the
 ##  light sensor. None of it needs root.
 ##
@@ -35,7 +35,8 @@
 ##                          otherwise (asleep, a fixed level, or a screen that's on).
 ##  'set' has the service read backlight.txt again once it has written it.
 ##  Whichever was asked for last is kept across reboots. A fresh system stays at the
-##  level it has until someone asks for one or for auto.
+##  level it has until someone asks for one or for auto, unless backlight.txt says
+##  start=auto (as new images' does): then it starts with automatic brightness.
 ##
 ##  The work is done by the of-backlight service (of-backlight.service: this script as
 ##  'daemon', running as a user of its own). The commands above only pass the request
@@ -167,6 +168,14 @@ setbl() {
 ## Automatic brightness settings: the defaults, then whatever backlight.txt sets (lines
 ## of setting=number; anything else is ignored). It's read with bash alone, never
 ## run, so nothing in it can do harm.
+## start= in backlight.txt: how a system that's never been asked for a level or for auto
+## starts ("auto" for automatic brightness; anything else, or none, the level it has).
+start_setting() {
+	local f="$CONF"
+	[ -r "$f" ] || f="$OLDCONF"
+	sed -n 's/^[[:space:]]*start[[:space:]]*=[[:space:]]*\([a-z0-9]*\).*/\1/p' "$f" 2>/dev/null | tail -n 1
+}
+
 ## Read every time it's needed, but only worked through when it has changed.
 CONF_SEEN="-"
 conf() {
@@ -343,12 +352,14 @@ daemon() {
 	read -r boot 2>/dev/null < "$BOOTID"
 	[[ $before =~ ^[0-9]{1,3}$ ]] && (( 10#$before <= 100 )) || before=0
 
-	# The mode from last time: 'auto' or a level. None yet: the level the backlight has, or if it's asleep from before a restart, the level it had then (asleep, the backlight's off, and 0% would keep it dark after a wake).
+	# The mode from last time: 'auto' or a level. None yet: the level the backlight has, or if it's asleep from before a restart, the level it had then (asleep, the backlight's off, and 0% would keep it dark after a wake), or automatic brightness if backlight.txt says start=auto.
 	mode=""
 	read -r mode 2>/dev/null < "$state"
 	if [[ $mode != auto ]] && ! { [[ $mode =~ ^[0-9]{1,3}$ ]] && (( 10#$mode <= 100 )); }; then
 		if [ -n "$was" ] && [ "$was" = "$boot" ] && (( before > 0 )); then
 			(( mode = 10#$before ))
+		elif [ "$(start_setting)" = auto ]; then
+			mode=auto
 		else
 			getbl
 			mode=$CRNTBL
