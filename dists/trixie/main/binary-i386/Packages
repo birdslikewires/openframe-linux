@@ -58,16 +58,16 @@ Description: OpenFrame management scripts
  network and the settings folder on OF-BOOT.
 
 Package: openframe-sprite
-Version: 26.12.55
+Version: 26.12.56
 Architecture: i386
 Maintainer: OpenFrame Project <noreply@openbeak.net>
 Installed-Size: 7964
 Depends: libasound2t64 (>= 1.0.16), libbsd0 (>= 0.7.0), libc6 (>= 2.38), libdisplay-info2 (>= 0.2.0), libdrm2 (>= 2.4.119), libinput10 (>= 1.26.0), libjpeg62-turbo (>= 1.3.1), libliftoff0 (>= 0.4.1), libmd0 (>= 0.0.0), libpixman-1-0 (>= 0.30.0), libpng16-16t64 (>= 1.6.46), libseat1 (>= 0.5.0), libudev1 (>= 183), libwayland-client0 (>= 1.20.0), libwayland-server0 (>= 1.22.0), libxau6 (>= 1:1.0.11), libxcb-composite0, libxcb-errors0 (>= 1.0.1), libxcb-ewmh2 (>= 0.4.2), libxcb-icccm4 (>= 0.4.2), libxcb-render0, libxcb-res0 (>= 1.10), libxcb-xfixes0 (>= 1.15), libxcb1, libxcvt0 (>= 0.1.0), libxdmcp6, libxfont2 (>= 1:2.0.1), libxkbcommon0 (>= 0.5.0), libxshmfence1, x11-xkb-utils, xkb-data, libx11-6, libxext6, libxcursor1, libxfixes3, libxi6, libxrandr2, libxss1, libasound2t64, openframe-scripts (>= 26.11.180), openframe-sprite-support, curl, iproute2
-Filename: pool/trixie/openframe-sprite_26.12.55_i386.deb
-Size: 2566556
-MD5sum: a165dbcdb2a3b36d3b7d91537435a5a8
-SHA1: cb86b301ee0b7c2cbd6a7713c0a829d795c9f064
-SHA256: ddbce2cddc16f2a428f36d7299c92593f96f7a6b8031997f22f7a6629e8a2336
+Filename: pool/trixie/openframe-sprite_26.12.56_i386.deb
+Size: 2567736
+MD5sum: 27394572c3d7982398a01fc6a43e3cd7
+SHA1: 1649a3204322a7118c0a1a5260439e7193158c19
+SHA256: df912cc18a3bfe46e44e69be3d70a26eb096f1d569d3ee6916faa85f7cc3e853
 Section: x11
 Priority: optional
 Homepage: https://github.com/birdslikewires/openframe-sprite
