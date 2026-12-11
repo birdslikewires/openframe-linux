@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## of-update v26.12.1 (8th December 2026)
+## of-update v26.12.2 (11th December 2026)
 ##  Keeps the OpenFrame up to date by itself: Debian's updates, and OpenBeak's (Sprite,
 ##  these scripts, the kernel and the firmware), worked out and installed by of-update-apt
 ##  (/usr/lib/openframe, through python-apt, with the settings in
@@ -322,8 +322,29 @@ services_after() {
 	done < <(comm -23 <(echo "$before") <(echo "$after"))
 }
 
+# True while an alarm (the interface's Alarms) rings, or is due within half an hour: the
+# interface says when its next one is, and till when one's ringing, in its state directory.
+ALARM_NEXT=/var/lib/sprite/alarm-next
+alarm_soon() {
+	local next=0 ringing=0 now k v
+	[ -r "$ALARM_NEXT" ] || return 1
+	while IFS='=' read -r k v; do
+		[[ "$v" =~ ^[0-9]+$ ]] || continue
+		case "$k" in next) next=$v ;; ringing) ringing=$v ;; esac
+	done < "$ALARM_NEXT"
+	now=$(date +%s)
+	(( ringing > now )) && return 0
+	(( next > 0 && next - now <= 1800 && next >= now - 900 ))
+}
+
 night_restart() {
 	[ -e /run/reboot-required ] || return 0
+	# not just before an alarm, nor while one rings: once it's been dealt with (within the
+	# unit's two hours, of-update@.service's limit, less ten minutes to spare)
+	if alarm_soon; then
+		log "an alarm is due or ringing: restarting once it's over"
+		while alarm_soon && (( SECONDS < 6600 )); do sleep 30; done
+	fi
 	log "restarting to finish updating ($(tr '\n' ' ' < /run/reboot-required.pkgs 2>/dev/null))"
 	exec 9>&-
 	systemctl reboot
