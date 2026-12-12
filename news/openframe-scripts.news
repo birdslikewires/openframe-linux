@@ -1,3 +1,5 @@
+26.12.27	Updates no longer install or restart the OpenFrame around an alarm, and erasing the OpenFrame clears its alarms.
+26.12.26	Updates no longer restart the OpenFrame just before an alarm, or while one is ringing.
 26.12.23	Photos now has up to 64 MB on the OpenFrame, roughly a thousand photos, so there's always room for the system and your apps.
 26.12.22	After the update servers were out of reach, Check now in Settings > Updates no longer leaves the old "didn't work" message showing once it gets through.
 26.12.20	You can now turn off automatic updates in Settings > Updates. The OpenFrame then only looks for updates when you ask.
