@@ -425,6 +425,18 @@ ext4)
 	MOUNTOPTS="errors=remount-ro,noatime"
 	;;
 esac
+# In the image's fstab, the times files change at kept in memory until something else about
+# them is written (lazytime), so writing a file doesn't also write its inode each time: fewer
+# writes to the same few blocks of the internal memory. A power cut can cost those times,
+# never a file's contents. Not for the build's own mount, whose image is unmounted at the end.
+case $FS in
+ext2|ext4)
+	FSTABOPTS="$MOUNTOPTS,lazytime"
+	;;
+*)
+	FSTABOPTS="$MOUNTOPTS"
+	;;
+esac
 
 # Mount the image file.
 mount -t $FS -o $MOUNTOPTS /dev/of-loop1 $MP || die "couldn't mount the image's root filesystem."
@@ -539,7 +551,7 @@ if [[ "$INSTALL" != "" ]]; then
 				sed -i "s/BOOTDEV/LABEL=$BNAME/" $BLDLOC/etc/fstab
 				sed -i "s/ROOTDEV/LABEL=$RNAME/" $BLDLOC/etc/fstab
 				sed -i "s/FS/$FS/" $BLDLOC/etc/fstab
-				sed -i "s/MOUNTOPTS/$MOUNTOPTS/" $BLDLOC/etc/fstab
+				sed -i "s/MOUNTOPTS/$FSTABOPTS/" $BLDLOC/etc/fstab
 				sed -i "s/CHECK/$CHECK/" $BLDLOC/etc/fstab
 
 				# Replace the placeholders used for apt

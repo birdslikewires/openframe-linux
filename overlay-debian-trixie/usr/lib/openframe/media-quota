@@ -1,10 +1,11 @@
 #!/usr/bin/python3 -I
 # media-quota: ext4 project quotas for /usr/lib/openframe/media, through quotactl(2) itself (rather than the quota package, which would bring LDAP, Kerberos and RPC libraries for this).
 #
+#   media-quota ready <device>                  true if the filesystem has project quotas (its superblock read, nothing written)
 #   media-quota on <device>                     enforce project quotas (they're counted from mount; limits need this)
 #   media-quota used <device> <project>         KiB the project holds
 #   media-quota limit <device> <project>        its hard limit, KiB (0: none)
-#   media-quota set <device> <project> <KiB>    set its hard limit
+#   media-quota set <device> <project> <KiB>    set its hard limit (nothing written if it's that already)
 import ctypes, errno, os, sys
 
 PRJQUOTA = 2
@@ -41,8 +42,27 @@ def get(dev, proj):
     return d
 
 
+# ext4's read-only-compatible features (s_feature_ro_compat, at 0x64 in the superblock, which starts 1 KiB in)
+RO_COMPAT_QUOTA, RO_COMPAT_PROJECT = 0x100, 0x2000
+
+
+def ready(dev):
+    # Read straight from the superblock: tune2fs -l, which would say the same, first creates and
+    # deletes a test file in / to see whether the root is writable, a write to the internal memory
+    # each time it's asked.
+    with open(dev, "rb") as f:
+        f.seek(1024)
+        sb = f.read(1024)
+    if len(sb) < 0x68 or sb[0x38:0x3A] != b"\x53\xef":
+        return False
+    ro = int.from_bytes(sb[0x64:0x68], "little")
+    return ro & (RO_COMPAT_QUOTA | RO_COMPAT_PROJECT) == RO_COMPAT_QUOTA | RO_COMPAT_PROJECT
+
+
 def main(a):
-    if len(a) >= 2 and a[0] == "on":
+    if len(a) == 2 and a[0] == "ready":
+        sys.exit(0 if ready(a[1]) else 1)
+    elif len(a) >= 2 and a[0] == "on":
         flags = ctypes.c_uint(FS_QUOTA_PDQ_ENFD)
         try:
             quotactl(qcmd(Q_XQUOTAON, PRJQUOTA), a[1], 0, ctypes.byref(flags))
@@ -55,6 +75,8 @@ def main(a):
         print(get(a[1], int(a[2])).bhardlimit)
     elif len(a) == 4 and a[0] == "set":
         d = get(a[1], int(a[2]))
+        if d.bhardlimit == int(a[3]) and d.bsoftlimit == 0:
+            return   # as it is: setting it again would write the quota file (and the journal)
         d.bhardlimit, d.bsoftlimit, d.valid = int(a[3]), 0, QIF_BLIMITS
         quotactl(qcmd(Q_SETQUOTA, PRJQUOTA), a[1], int(a[2]), ctypes.byref(d))
     else:

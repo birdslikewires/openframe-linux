@@ -7,7 +7,8 @@
 #  files. Each is enabled once per system, so disabling one afterwards sticks.
 #
 #  On every install it brings the clock's floor up to date, has the root filesystem checked in
-#  full at every start (its maximum mount count 1), applies the writeback setting,
+#  full at every start (its maximum mount count 1) and mounted with lazytime, applies the
+#  writeback setting,
 #  keeps the apt repositories' keyrings to the key this package ships, writes ALSA's default
 #  again, restarts the backlight service and rewrites boot.nsh, so what's new takes effect
 #  at once rather than at the next start.
@@ -137,6 +138,22 @@ case "$1" in
 					if [ "$(dumpe2fs -h "$ROOTDEV" 2>/dev/null | sed -n 's/^Maximum mount count: *//p')" != 1 ]; then
 						tune2fs -c 1 "$ROOTDEV" >/dev/null 2>&1 || true
 					fi ;;
+			esac
+		fi
+
+		# The root mounted with lazytime, from now on and in fstab (as images are made, see
+		# of-imgcreate.sh): the times files change at are kept in memory until something else
+		# about them is written, so writing a file doesn't also write its inode each time. Fewer
+		# writes to the same few blocks of the internal memory, and a power cut can cost those
+		# times, never a file's contents.
+		if ! in_chroot && [ -f /etc/fstab ]; then
+			case "$(findmnt -n -o FSTYPE / 2>/dev/null)" in
+				ext2|ext3|ext4)
+					if awk '$2 == "/" && $1 !~ /^#/ && $4 !~ /(^|,)lazytime(,|$)/ { f = 1 } END { exit !f }' /etc/fstab; then
+						sed -E '/^[^#[:space:]]+[[:space:]]+\/[[:space:]]/ s/^([^[:space:]]+[[:space:]]+\/[[:space:]]+[^[:space:]]+[[:space:]]+)([^[:space:]]+)/\1\2,lazytime/' /etc/fstab > /etc/fstab.new &&
+							mv -f /etc/fstab.new /etc/fstab || rm -f /etc/fstab.new
+					fi
+					findmnt -n -o OPTIONS / | grep -qw lazytime || mount -o remount,lazytime / 2>/dev/null || true ;;
 			esac
 		fi
 

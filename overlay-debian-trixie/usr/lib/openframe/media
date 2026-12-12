@@ -135,8 +135,7 @@ merge_into() {
 
 quota_ready() {
 	[ -x "$QUOTA" ] && command -v python3 > /dev/null || return 1
-	tune2fs -l "$ROOTDEV" 2>/dev/null | grep -i "^Filesystem features:" | grep -qw project &&
-		tune2fs -l "$ROOTDEV" 2>/dev/null | grep -i "^Filesystem features:" | grep -qw quota
+	python3 -I "$QUOTA" ready "$ROOTDEV" 2>/dev/null
 }
 
 limit() {
