@@ -1,3 +1,11 @@
+26.12.74	Alarms is the first tile on the home screen.
+26.12.73	Leaving an alarm you've changed without saving now asks whether to discard it.
+26.12.72	Alarms are more dependable. They ring after a restart even without the internet, on the built-in speaker as well when you use a USB DAC, and without a crackle at the start.
+26.12.62	Each alarm now has its own ringing time, snooze and volume.
+26.12.61	The buttons at the top of Settings, the Shop and Alarms now sit evenly in the corner.
+26.12.60	A ringing alarm now shows the flip clock.
+26.12.59	The time in the status bar no longer shifts about as it changes, and am or pm stays put.
+26.12.57	Alarms are here. Tap the clock in the status bar, or the new Alarms tile, to set one.
 26.12.55	Switches in an app's sheet, such as HamClock's Allow remote control, now take effect straight away.
 26.12.54	Pulling down from the status bar now brings up Screen off, Restart and Power off in Photos and Radio too.
 26.12.50	About has a Support section, with a code to scan if you'd like to help with BirdsLikeWires' running costs.
