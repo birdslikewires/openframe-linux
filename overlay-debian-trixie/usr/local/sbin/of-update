@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## of-update v26.12.2 (11th December 2026)
+## of-update v26.12.3 (12th December 2026)
 ##  Keeps the OpenFrame up to date by itself: Debian's updates, and OpenBeak's (Sprite,
 ##  these scripts, the kernel and the firmware), worked out and installed by of-update-apt
 ##  (/usr/lib/openframe, through python-apt, with the settings in
@@ -344,6 +344,8 @@ night_restart() {
 	if alarm_soon; then
 		log "an alarm is due or ringing: restarting once it's over"
 		while alarm_soon && (( SECONDS < 6600 )); do sleep 30; done
+		# still not over (alarms one after another, a long run): the restart waits for the next night
+		alarm_soon && { log "an alarm is still due or ringing: the restart is left for the next night"; return 0; }
 	fi
 	log "restarting to finish updating ($(tr '\n' ' ' < /run/reboot-required.pkgs 2>/dev/null))"
 	exec 9>&-
@@ -369,6 +371,31 @@ run)
 	if [ "$REASON" != now ] && ! automatic; then
 		log "automatic updates are off (automatic=no in $TIMEFILE): nothing looked for"
 		exit 0
+	fi
+	# The night's run, nowhere near the quiet time: the timer went off as the clock was set
+	# (a unit that was off over it starts with the time it was switched off, and systemd runs
+	# a timer the clock's jumped past). It's the catch-up's to see to, and no restart.
+	if [ "$REASON" = night ]; then
+		T=$(update_time)
+		want=$((10#${T%%:*} * 60 + 10#${T##*:}))
+		at=$((10#$(date +%H) * 60 + 10#$(date +%M)))
+		off=$(( (at - want + 1440) % 1440 ))
+		if (( off > 60 && off < 1380 )); then
+			log "the night's run went off at $(date +%H:%M), not near $T (the clock was set as it started): a catch-up instead"
+			REASON=catchup
+		fi
+	fi
+	# Not with an alarm due or ringing (an update can restart the interface): unless an earlier
+	# update was left half done, the catch-up waits for the next start or night, and the
+	# night's run for the alarm, within its time
+	if [ "$REASON" != now ] && alarm_soon && ! half_done; then
+		if [ "$REASON" = catchup ]; then
+			log "an alarm is due or ringing: no catch-up now"
+			exit 0
+		fi
+		log "an alarm is due or ringing: updating once it's over"
+		while alarm_soon && (( SECONDS < 3600 )); do sleep 30; done
+		alarm_soon && { log "an alarm is still due or ringing: no update tonight"; exit 0; }
 	fi
 	if [ "$REASON" = catchup ]; then
 		LAST=$(get last)
