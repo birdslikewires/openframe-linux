@@ -62,13 +62,16 @@
 ##        Wait for an update that's being installed to finish, then restart or switch off
 ##        (Sprite's Power buttons while one is).
 ##
-##  The night's run and a catch-up that runs also check the system first, straight from the
-##  internal memory (/usr/lib/openframe/verify, in openframe-scripts): every package's files
-##  against their checksums, and the root filesystem's own records against theirs. A package with
-##  a damaged file is installed again, at the version it's at. Damaged records can't be put right
-##  while the system runs from them, so the night's restart then happens whatever, with the root
-##  marked as having errors, and the boot-time check repairs it (fsck.repair=yes). With automatic
-##  updates off, the check still runs and says what it found, but nothing's installed or restarted.
+##  The night's run and a catch-up that runs end by checking the system, however they went,
+##  straight from the internal memory (/usr/lib/openframe/verify, in openframe-scripts): every
+##  package's files against their checksums, and the root filesystem's own records against theirs.
+##  At the end, so it sees what the update's own writing did, before the night's restart. A package
+##  with a damaged file is installed again, at the version it's at. Damaged records can't be put
+##  right while the system runs from them, so the night's restart then happens whatever, with the
+##  root marked as having errors, and the boot-time check repairs it (fsck.repair=yes; it goes
+##  through the whole root at every start anyway, openframe-scripts setting its maximum mount count
+##  to 1). With automatic updates off, the check still runs and says what it found, but nothing's
+##  installed or restarted.
 ##
 ##  /run/of-update/state is the state now (anyone may read it: Sprite shows a sign in its
 ##  bar while an update installs). /var/lib/of-update/status keeps the rest between starts.
@@ -359,8 +362,8 @@ check_system() {
 }
 
 # Installs again, at the version they're at, the packages check_system found damaged, then checks
-# them again. One that can't be downloaded at that version any more is left to the upgrade, which
-# replaces its files with the new version's.
+# them again. One that can't be downloaded at that version any more stays in damaged.list, for the
+# next run (by when the update that replaced it may be installed).
 repair_system() {
 	local P V A WANT=()
 	[ -s "$VERIFYDIR/damaged.list" ] || return 0
@@ -372,11 +375,29 @@ repair_system() {
 	set_state installing
 	if ! apt-get install -y -q --reinstall "${WANT[@]}"; then
 		for A in "${WANT[@]}"; do
-			apt-get install -y -q --reinstall "$A" || log "${A%%=*} couldn't be installed again (the update may replace it)"
+			apt-get install -y -q --reinstall "$A" || log "${A%%=*} couldn't be installed again"
 		done
 	fi
 	"$VERIFY" check --packages "${WANT[@]%%=*}"
-	set_state preparing
+}
+
+# The end of an automatic run, however it went (the EXIT trap): the system checked, after the
+# update (whose writing is the likeliest to set the internal memory off), anything damaged put
+# right, unless an alarm is due (installing again can restart the interface), then the night's
+# restart.
+run_end() {
+	if [ "$REASON" != now ]; then
+		check_system
+		if [ -s "$VERIFYDIR/damaged.list" ]; then
+			if alarm_soon; then
+				log "an alarm is due or ringing: the damaged packages are left for the next run"
+			else
+				repair_system
+			fi
+		fi
+	fi
+	set_state idle
+	[ "$REASON" = night ] && night_restart
 }
 
 night_restart() {
@@ -471,10 +492,8 @@ run)
 	esac
 	exec 9>"$LOCK"
 	flock -n 9 || { log "an update is already running"; exit 0; }
-	trap 'set_state idle; [ "$REASON" = night ] && night_restart' EXIT
+	trap run_end EXIT
 	KIND=update
-	# The system checked first, straight from the internal memory (not when someone's waiting: now)
-	[ "$REASON" = now ] || check_system
 	CHECKED=$(get checked)
 	UP=$(cut -d. -f1 /proc/uptime)
 	if [ "$REASON" = now ] && [ -n "$CHECKED" ] && (( $(date +%s) - CHECKED >= 0 && $(date +%s) - CHECKED < FRESH && $(date +%s) - CHECKED < UP )) &&
@@ -488,7 +507,6 @@ run)
 	set_state preparing
 	MEND_WHY=""
 	mend || fail "an earlier update was left half done, and can't be put right by itself${MEND_WHY:+ ($MEND_WHY)}"
-	[ "$REASON" = now ] || repair_system
 	# Worked out, downloaded and installed in one go (of-update-apt upgrade writes the list as it plans, then sets the state to downloading and installing); then the notes for whatever's still waiting
 	APPS_BEFORE=$(app_versions)
 	"$APTHELPER" upgrade

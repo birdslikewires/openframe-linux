@@ -5,7 +5,7 @@
 # anything is installed; nothing waiting means no downloads; failures are recorded;
 # status says what Sprite needs; a restart waits while an update is being installed; "now"
 # doesn't look again just after a look; the night's run restarts when one's needed; the
-# system check's damaged packages go in again and damaged records restart it; and the
+# system check at its end puts damaged packages right and restarts for damaged records; and the
 # owner's time (updates.txt) sets the night timer.
 # It needs root, /run and /var/lib, so it runs itself in a Debian Trixie container (Docker)
 # unless it's root already:
@@ -444,22 +444,30 @@ vreset() { reset; rm -f /tmp/VERIFY_RC /tmp/VERIFY_BAD "$TRIG"; rm -rf /tmp/veri
 vreset
 "$U" run night >/dev/null 2>&1
 grep -q "^verify check$" /tmp/calls && ! grep -q -- "--reinstall" /tmp/calls && ! grep -q "^systemctl reboot" /tmp/calls &&
-	ok "the night's run checks the system first; nothing damaged, nothing installed again" ||
-	bad "the night's run checks the system first; nothing damaged, nothing installed again" "$(cat /tmp/calls)"
+	[ "$(grep -n '^verify check$' /tmp/calls | cut -d: -f1)" -gt "$(grep -n '^of-update-apt upgrade' /tmp/calls | cut -d: -f1)" ] &&
+	ok "the night's run checks the system after the update; nothing damaged, nothing installed again" ||
+	bad "the night's run checks the system after the update; nothing damaged, nothing installed again" "$(cat /tmp/calls)"
 
 vreset; echo 1 > /tmp/VERIFY_RC; printf 'bash\t/usr/bin/bash\tzeros\n' > /tmp/VERIFY_BAD
 "$U" run night >/dev/null 2>&1
 grep -q "^apt-get install -y -q --reinstall bash=$BASHV$" /tmp/calls && grep -q "^verify check --packages bash$" /tmp/calls &&
-	[ "$(grep -n -- '--reinstall' /tmp/calls | cut -d: -f1)" -lt "$(grep -n '^of-update-apt upgrade' /tmp/calls | cut -d: -f1)" ] &&
+	[ "$(grep -n -- '--reinstall' /tmp/calls | cut -d: -f1)" -gt "$(grep -n '^of-update-apt upgrade' /tmp/calls | cut -d: -f1)" ] &&
 	! grep -q "^systemctl reboot" /tmp/calls &&
-	ok "a damaged package goes in again at its version, before the upgrade, and is checked again" ||
-	bad "a damaged package goes in again at its version, before the upgrade, and is checked again" "$(cat /tmp/calls)"
+	ok "a damaged package goes in again at its version, after the upgrade, and is checked again" ||
+	bad "a damaged package goes in again at its version, after the upgrade, and is checked again" "$(cat /tmp/calls)"
 
 vreset; echo 2 > /tmp/VERIFY_RC
 "$U" run night >/dev/null 2>&1
 tail -1 /tmp/calls | grep -q "^systemctl reboot" && grep -q "damaged records" "$TRIG" 2>/dev/null &&
 	ok "damaged records: the night's run restarts with the root marked for a full check" ||
 	bad "damaged records: the night's run restarts with the root marked for a full check" "$(cat /tmp/calls)"
+
+vreset; echo 2 > /tmp/VERIFY_RC; touch /tmp/UPDATE_FAIL
+"$U" run night >/dev/null 2>&1; rm -f /tmp/UPDATE_FAIL
+grep -q "^verify check$" /tmp/calls && ! grep -q "^of-update-apt upgrade" /tmp/calls && tail -1 /tmp/calls | grep -q "^systemctl reboot" &&
+	grep -q "damaged records" "$TRIG" 2>/dev/null &&
+	ok "the servers out of reach: the night's run still checks, and restarts for damaged records" ||
+	bad "the servers out of reach: the night's run still checks, and restarts for damaged records" "$(cat /tmp/calls)"
 
 vreset; echo 3 > /tmp/VERIFY_RC; printf 'bash\t/usr/bin/bash\tzeros\n' > /tmp/VERIFY_BAD
 "$U" run now >/dev/null 2>&1

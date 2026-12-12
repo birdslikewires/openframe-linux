@@ -257,15 +257,17 @@ filesystems_create() {
 	ext2)
 		echo "ext2 configuration."
 		MKFS="mkfs.ext2"
-		TUNEFS="tune2fs -i 0 $ROOTLOOP"
+		TUNEFS="tune2fs -i 0 -c 1 $ROOTLOOP"
 		FSCK="e2fsck -f -n $ROOTLOOP"
 		;;
 	ext4)
 		# With a journal, a power cut costs a moment's replay at the next mount instead of
 		# a full check. 32 MB is plenty for this workload.
 		echo "ext4 configuration."
+		# Checked in full at every start (a maximum mount count of 1): see openframe-scripts'
+		# postinst.
 		MKFS="mkfs.ext4 -J size=32"
-		TUNEFS="tune2fs -i 0 $ROOTLOOP"
+		TUNEFS="tune2fs -i 0 -c 1 $ROOTLOOP"
 		FSCK="e2fsck -f -n $ROOTLOOP"
 		;;
 	esac
