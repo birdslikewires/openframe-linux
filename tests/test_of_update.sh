@@ -138,6 +138,18 @@ cat > /stub/timeout <<'EOF'
 #!/bin/bash
 shift; exec "$@"
 EOF
+# date: the time of day a night's run sees (it's only a night's run near the owner's time) is
+# /tmp/CLOCK's, or 03:05; anything else is the real date's.
+cat > /stub/date <<'EOF'
+#!/bin/sh
+hm=$(cat /tmp/CLOCK 2>/dev/null || echo 03:05)
+case "$*" in
+	+%H) echo "${hm%%:*}" ;;
+	+%M) echo "${hm##*:}" ;;
+	+%H:%M) echo "$hm" ;;
+	*) exec /usr/bin/date "$@" ;;
+esac
+EOF
 chmod 755 /stub/*
 export PATH="/stub:$PATH" OF_UPDATE_APT=/stub/of-update-apt
 STATUS=/var/lib/of-update/status
@@ -392,6 +404,16 @@ reset
 echo linux-image-x > /run/reboot-required.pkgs; touch /run/reboot-required
 "$U" run night >/dev/null 2>&1
 tail -1 /tmp/calls | grep -q "^systemctl reboot" && ok "the night's run restarts for an earlier update" || bad "the night's run restarts for an earlier update" "$(cat /tmp/calls)"
+# A night's run far from the owner's time (a unit that was off over it, its clock set as it starts) is a catch-up: no restart.
+reset
+echo linux-image-x > /run/reboot-required.pkgs; touch /run/reboot-required
+echo 09:08 > /tmp/CLOCK; "$U" run night >/dev/null 2>&1; rm -f /tmp/CLOCK
+! grep -q "^systemctl reboot" /tmp/calls && ok "a night's run hours from the owner's time doesn't restart" || bad "a night's run hours from the owner's time doesn't restart" "$(cat /tmp/calls)"
+reset
+mkdir -p /boot/settings; printf 'time=23:30\n' > /boot/settings/updates.txt
+echo linux-image-x > /run/reboot-required.pkgs; touch /run/reboot-required
+echo 00:10 > /tmp/CLOCK; "$U" run night >/dev/null 2>&1; rm -f /tmp/CLOCK /boot/settings/updates.txt
+tail -1 /tmp/calls | grep -q "^systemctl reboot" && ok "but one just past midnight from 23:30 is the night's" || bad "but one just past midnight from 23:30 is the night's" "$(cat /tmp/calls)"
 reset
 touch /run/reboot-required /tmp/UPDATE_FAIL
 "$U" run night >/dev/null 2>&1
@@ -455,7 +477,7 @@ printf 'time=11:00\n Automatic = no\n# a note\n' > /boot/settings/updates.txt
 "$U" set-auto yes >/dev/null 2>&1
 [ "$(field automatic)" = yes ] && grep -qx "automatic=yes" /boot/settings/updates.txt && grep -qx "time=11:00" /boot/settings/updates.txt && grep -qx "# a note" /boot/settings/updates.txt &&
 	[ "$(grep -ci automatic /boot/settings/updates.txt)" = 1 ] && ok "set-auto yes rewrites the line, keeping the rest" || bad "set-auto yes rewrites the line, keeping the rest" "$(cat /boot/settings/updates.txt)"
-reset; "$U" run night >/dev/null 2>&1
+reset; echo 11:05 > /tmp/CLOCK; "$U" run night >/dev/null 2>&1; rm -f /tmp/CLOCK
 grep -q "^of-update-apt upgrade" /tmp/calls && ok "automatic on again: the night's run updates" || bad "automatic on again: the night's run updates" "$(cat /tmp/calls)"
 printf 'time=11:00\n' > /boot/settings/updates.txt
 "$U" set-auto no >/dev/null 2>&1
