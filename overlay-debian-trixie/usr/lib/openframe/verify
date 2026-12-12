@@ -1,0 +1,462 @@
+#!/usr/bin/python3
+# verify check [--files|--metadata] [--packages P ...]
+# verify image <file> <byte offset>      (the metadata check, on a copy of a root filesystem)
+#
+# Looks for damage the internal memory has done to the system by itself. The OpenFrame 1's MMC
+# (2009) can lose data while it moves blocks around for wear levelling: one unit's root lost two
+# library files' worth of blocks, read back as zeros, and two erase groups of the filesystem's own
+# records were overwritten with what had been in them, with no error from the card or the kernel.
+# The kernel's copies in memory hide damage like that until they're read from the card again,
+# usually at the next start, when it can stop the system starting at all. So everything here is
+# read straight from the card (O_DIRECT), not through the page cache.
+#
+# Files: every file the installed packages put on the root, against dpkg's checksums (md5sums),
+# apart from settings files (conffiles: the owner's or the scripts' to change), the boot volume
+# (FAT: the kernels there have of-kernel-check), files a diversion moved, and the few the image
+# changes on purpose (SKIP). A file that's missing counts only if dpkg didn't leave it out on
+# purpose (path-exclude) or the image didn't delete it (REMOVED). Packages with a damaged file go in damaged.list, for of-update to
+# install again.
+#
+# Metadata: the root's superblock, its group descriptors, its block and inode bitmaps, and every
+# inode the bitmaps say is in use, against their own checksums (metadata_csum), read straight
+# from the card. A block can lag its descriptor's checksum for a few seconds while the kernel
+# writes them out, so anything that fails is read again twice, 40 s apart, and only counts if
+# it's still the same and still fails: then nothing's writing it, and what's on the card is
+# wrong. That can't be put right while the system runs from it; of-update has the boot-time
+# check (which repairs by itself, fsck.repair=yes) look at the whole filesystem at the next start.
+#
+# Results in /var/lib/openframe-verify/status (key=value: checked, seconds, files, mib,
+# bad_files, bad_packages, missing, metadata ok|damaged|unchecked, metadata_detail) and
+# damaged.list (package, path, why; tab-separated). Exit 0 if all's well, 1 if a package is
+# damaged, 2 if the metadata is (3 for both), 4 if it couldn't check.
+import fnmatch
+import glob
+import hashlib
+import mmap
+import os
+import socket
+import struct
+import sys
+import time
+
+VARDIR = os.environ.get("OF_VERIFY_VARDIR", "/var/lib/openframe-verify")
+STATUS = os.path.join(VARDIR, "status")
+DAMAGED = os.path.join(VARDIR, "damaged.list")
+INFO = "/var/lib/dpkg/info"
+# Files the image changes on purpose, so they never match their package's checksum.
+SKIP = {
+    "/usr/lib/systemd/system/getty@.service",  # 00-of-prep.sh: --noreset --noclear out, so tty1 can be cleared
+}
+# What the image (run_on_build/99-of-clean.sh) and of-clean delete after dpkg put it there, so
+# dpkg still lists it: missing from these is no loss.
+REMOVED = ("/usr/share/doc/*", "/usr/share/man/*", "/usr/share/doc-base/*",
+           "/usr/share/locale/*/LC_MESSAGES/*.mo", "/usr/src/*", "/usr/share/sounds/alsa/*")
+SETTLE = 40     # seconds between the reads of a suspect block
+BUF = 1 << 20   # O_DIRECT reads: 1 MiB at a time, aligned
+
+_buf = mmap.mmap(-1, BUF)
+
+
+def log(msg):
+    print("verify: " + msg, flush=True)
+
+
+# ---- files
+
+def md5_direct(path):
+    """The file's md5 and size, read straight from the card, or None if it couldn't be read. (A
+    file that can't be read that way is read through the cache: never so on the root's ext4,
+    but so in a container's overlay, where the tests run.)"""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECT | os.O_NOFOLLOW)
+    except OSError as e:
+        return md5_cached(path) if e.errno == 22 else None   # EINVAL: no direct reads here
+    h = hashlib.md5()
+    total = 0
+    try:
+        while True:
+            n = os.preadv(fd, [_buf], total)
+            if n <= 0:
+                break
+            h.update(_buf[:n])
+            total += n
+            if n < BUF:
+                break
+    except OSError as e:
+        return md5_cached(path) if e.errno == 22 else None
+    finally:
+        os.close(fd)
+    return h.hexdigest(), total
+
+
+def md5_cached(path):
+    try:
+        h = hashlib.md5()
+        total = 0
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(BUF), b""):
+                h.update(chunk)
+                total += len(chunk)
+        return h.hexdigest(), total
+    except OSError:
+        return None
+
+
+def diversions():
+    """path -> (where it went, the package that diverted it, or None for a local one)."""
+    out = {}
+    try:
+        lines = os.popen("dpkg-divert --list 2>/dev/null").read().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        w = line.split()
+        if len(w) >= 5 and w[0] == "diversion" and w[1] == "of":
+            out[w[2]] = (w[4], w[6] if len(w) >= 7 and w[5] == "by" else None)
+        elif len(w) >= 6 and w[0] == "local" and w[1] == "diversion":
+            out[w[3]] = (w[5], None)
+    return out
+
+
+def excluded_globs():
+    pats = []
+    for f in ["/etc/dpkg/dpkg.cfg"] + sorted(glob.glob("/etc/dpkg/dpkg.cfg.d/*")):
+        try:
+            for line in open(f):
+                line = line.strip()
+                if line.startswith("path-exclude"):
+                    pats.append(line.split("=", 1)[1].strip() if "=" in line else line.split(None, 1)[1].strip())
+        except OSError:
+            pass
+    return pats
+
+
+def check_files(only=None):
+    root_dev = os.stat("/").st_dev
+    div = diversions()
+    excl = excluded_globs() + list(REMOVED)
+    bad = []          # (package, path, why)
+    files = nbytes = missing = 0
+    for md5f in sorted(glob.glob(os.path.join(INFO, "*.md5sums"))):
+        pkg = os.path.basename(md5f)[:-len(".md5sums")]
+        name = pkg.split(":")[0]
+        if only and name not in only and pkg not in only:
+            continue
+        conff = set()
+        for cf in (os.path.join(INFO, pkg + ".conffiles"),):
+            try:
+                conff = {l.strip() for l in open(cf) if l.strip()}
+            except OSError:
+                pass
+        try:
+            lines = open(md5f, errors="surrogateescape").read().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            want, _, rel = line.partition("  ")
+            if not rel or len(want) != 32:
+                continue
+            path = "/" + rel
+            if path in conff or path in SKIP or path.startswith("/boot/"):
+                continue
+            d = div.get(path)
+            if d and d[1] != name:
+                path = d[0]     # another package's (or a local) diversion: this package's copy is there
+            try:
+                st = os.stat(path)
+            except FileNotFoundError:
+                if not any(fnmatch.fnmatchcase(path, p) for p in excl):
+                    missing += 1
+                    bad.append((name, path, "missing"))
+                continue
+            except OSError:
+                continue
+            if st.st_dev != root_dev or not os.path.isfile(path):
+                continue
+            got = md5_direct(path)
+            if got is None:
+                continue
+            files += 1
+            nbytes += got[1]
+            if got[0] != want:
+                # read once more before blaming the card (a file replaced while we read it)
+                again = md5_direct(path)
+                if again and again[0] != want:
+                    bad.append((name, path, "zeros" if again[0] == zeros_md5(st.st_size) else "changed"))
+    return bad, files, nbytes, missing
+
+
+_zeros = {}
+
+
+def zeros_md5(size):
+    if size not in _zeros:
+        h = hashlib.md5()
+        left = size
+        z = bytes(min(left, BUF))
+        while left > 0:
+            h.update(z[:min(left, BUF)])
+            left -= BUF
+        _zeros[size] = h.hexdigest()
+    return _zeros[size]
+
+
+# ---- metadata
+
+class Crc32c:
+    """ext4's crc32c (Castagnoli, no final inversion) from a seed: the kernel's, through AF_ALG,
+    if it's there (one system call per checksum), or Python's (slow, but it works)."""
+
+    def __init__(self):
+        self.kernel = None
+        self.ops = {}
+        try:
+            if os.environ.get("OF_VERIFY_PYCRC"):
+                raise OSError("Python's, as asked")
+            self._op(0xFFFFFFFF)
+            self.kernel = True
+        except (OSError, AttributeError):
+            self.table = []
+            for i in range(256):
+                c = i
+                for _ in range(8):
+                    c = (c >> 1) ^ 0x82F63B78 if c & 1 else c >> 1
+                self.table.append(c)
+
+    def _op(self, seed):
+        # (a socket of its own for each seed: the kernel takes no new key once one's been accepted)
+        op = self.ops.get(seed)
+        if op is None:
+            s = socket.socket(socket.AF_ALG, socket.SOCK_SEQPACKET, 0)
+            s.bind(("hash", "crc32c"))
+            s.setsockopt(socket.SOL_ALG, socket.ALG_SET_KEY, struct.pack("<I", seed))
+            op, _ = s.accept()
+            self.ops[seed] = op
+        return op
+
+    def __call__(self, seed, data):
+        if self.kernel is not None:
+            op = self._op(seed)
+            op.sendall(data)
+            return ~struct.unpack("<I", op.recv(4))[0] & 0xFFFFFFFF
+        c = seed
+        t = self.table
+        for b in data:
+            c = t[(c ^ b) & 0xFF] ^ (c >> 8)
+        return c
+
+
+class Disk:
+    """Reads a filesystem's blocks: a device straight from the card, or an image file."""
+
+    def __init__(self, path, offset=0, direct=True):
+        self.fd = os.open(path, os.O_RDONLY | (os.O_DIRECT if direct else 0))
+        self.offset = offset
+        self.bs = 4096
+
+    def read(self, block, count=1):
+        size = count * self.bs
+        m = mmap.mmap(-1, size)
+        n = os.preadv(self.fd, [m], self.offset + block * self.bs)
+        return bytes(m[:n])
+
+
+def u16(b, o): return struct.unpack_from("<H", b, o)[0]
+def u32(b, o): return struct.unpack_from("<I", b, o)[0]
+
+
+def check_metadata(disk, settle=SETTLE):
+    """Returns (ok, detail). ok is None if it couldn't check (not ext4 with metadata_csum)."""
+    crc = Crc32c()
+    sb = disk.read(0)[1024:2048]
+    if len(sb) < 1024 or u16(sb, 0x38) != 0xEF53:
+        return None, "no ext4 superblock"
+    if not u32(sb, 0x64) & 0x400:
+        return None, "no metadata checksums"
+    bs = 1024 << u32(sb, 0x18)
+    if bs != disk.bs:
+        return None, "block size %d" % bs
+    incompat = u32(sb, 0x60)
+    seed = u32(sb, 0x270) if incompat & 0x2000 else crc(0xFFFFFFFF, sb[0x68:0x78])
+    blocks = u32(sb, 0x4) | ((u32(sb, 0x150) << 32) if incompat & 0x80 else 0)
+    first = u32(sb, 0x14)
+    bpg, cpg, ipg = u32(sb, 0x20), u32(sb, 0x24), u32(sb, 0x28)
+    isz = u16(sb, 0x58)
+    dsz = u16(sb, 0xFE) if incompat & 0x80 else 32
+    groups = (blocks - first + bpg - 1) // bpg
+    per_block = bs // isz
+
+    def sb_bad(sbb):
+        return crc(0xFFFFFFFF, sbb[:0x3FC]) != u32(sbb, 0x3FC)
+
+    def gdt():
+        n = (groups * dsz + bs - 1) // bs
+        return disk.read(first + 1, n)
+
+    def desc(g, gd):
+        return gd[g * dsz:(g + 1) * dsz]
+
+    def desc_bad(g, d):
+        z = d[:0x1E] + b"\0\0" + d[0x20:]
+        return (crc(seed, struct.pack("<I", g) + z) & 0xFFFF) != u16(d, 0x1E)
+
+    def loc(d, lo, hi):
+        return u32(d, lo) | ((u32(d, hi) << 32) if dsz >= 64 else 0)
+
+    def bitmap_bad(d, bm, size, lo, hi):
+        c = crc(seed, bm[:size])
+        want = u16(d, lo) | ((u16(d, hi) << 16) if dsz >= hi + 2 else 0)
+        return (c if dsz >= hi + 2 else c & 0xFFFF) != want
+
+    def inode_bad(ino, raw):
+        if raw == bytes(isz):
+            return "zeros"
+        extra = u16(raw, 0x80) if isz > 128 else 0
+        fits = isz > 128 and extra >= 4
+        z = bytearray(raw)
+        z[0x7C:0x7E] = b"\0\0"
+        if fits:
+            z[0x82:0x84] = b"\0\0"
+        c = crc(seed, struct.pack("<I", ino) + raw[0x64:0x68] + bytes(z))
+        want = u16(raw, 0x7C) | ((u16(raw, 0x82) << 16) if fits else 0)
+        return None if (c if fits else c & 0xFFFF) == want else "checksum"
+
+    def scan():
+        """What fails now: a set of (what, block, detail)."""
+        bad = set()
+        if sb_bad(disk.read(0)[1024:2048]):
+            bad.add(("superblock", 0, ""))
+        gd = gdt()
+        for g in range(groups):
+            d = desc(g, gd)
+            if desc_bad(g, d):
+                bad.add(("descriptor", first + 1 + g * dsz // bs, "group %d" % g))
+                continue
+            flags = u16(d, 0x12)
+            if not flags & 0x2:
+                b = loc(d, 0x0, 0x20)
+                if bitmap_bad(d, disk.read(b), cpg // 8, 0x18, 0x38):
+                    bad.add(("block bitmap", b, "group %d" % g))
+            if flags & 0x1:
+                continue
+            b = loc(d, 0x4, 0x24)
+            ibm = disk.read(b)
+            if bitmap_bad(d, ibm, ipg // 8, 0x1A, 0x3A):
+                bad.add(("inode bitmap", b, "group %d" % g))
+                continue
+            table = loc(d, 0x8, 0x28)
+            used = ipg - (u16(d, 0x1C) | ((u16(d, 0x32) << 16) if dsz >= 64 else 0))
+            nblk = (used + per_block - 1) // per_block
+            data = disk.read(table, nblk) if nblk else b""
+            for i in range(used):
+                if not ibm[i >> 3] & (1 << (i & 7)):
+                    continue
+                raw = data[i * isz:(i + 1) * isz]
+                why = inode_bad(g * ipg + i + 1, raw)
+                if why:
+                    bad.add(("inode", table + i // per_block, "%d (%s)" % (g * ipg + i + 1, why)))
+        return bad
+
+    first_bad = scan()
+    if not first_bad:
+        return True, ""
+    # Read the failing blocks again, twice: only what stays the same and still fails counts.
+    snap = {b: disk.read(b) for _, b, _ in first_bad}
+    still = first_bad
+    for _ in range(2):
+        time.sleep(settle)
+        now = scan()
+        same = {b for b in snap if disk.read(b) == snap[b]}
+        still = {x for x in still & now if x[1] in same}
+        if not still:
+            return True, "%d in flux, settled" % len(first_bad)
+    kinds = {}
+    for what, b, d in sorted(still):
+        kinds.setdefault(what, []).append(d or str(b))
+    detail = "; ".join("%s: %d (%s)" % (k, len(v), ", ".join(v[:4]) + (" ..." if len(v) > 4 else "")) for k, v in kinds.items())
+    return False, detail
+
+
+# ---- results
+
+def write_status(kv, damaged):
+    os.makedirs(VARDIR, exist_ok=True)
+    tmp = STATUS + ".new"
+    with open(tmp, "w") as f:
+        for k, v in kv.items():
+            f.write("%s=%s\n" % (k, v))
+    os.replace(tmp, STATUS)
+    tmp = DAMAGED + ".new"
+    with open(tmp, "w") as f:
+        for pkg, path, why in damaged:
+            f.write("%s\t%s\t%s\n" % (pkg, path, why))
+    os.replace(tmp, DAMAGED)
+
+
+def root_device():
+    src = os.popen("findmnt -n -o SOURCE /").read().strip()
+    return src if src.startswith("/dev/") else None
+
+
+def main(argv):
+    if len(argv) >= 4 and argv[1] == "image":
+        ok, detail = check_metadata(Disk(argv[2], int(argv[3]), direct=False), settle=0)
+        print("metadata=%s%s" % ({True: "ok", False: "damaged", None: "unchecked"}[ok], " (%s)" % detail if detail else ""))
+        return 0 if ok else 2
+    if len(argv) < 2 or argv[1] != "check":
+        print("usage: verify check [--files|--metadata] [--packages P ...] | verify image <file> <offset>", file=sys.stderr)
+        return 4
+    args = argv[2:]
+    only = None
+    if "--packages" in args:
+        only = set(args[args.index("--packages") + 1:])
+        args = args[:args.index("--packages")]
+    do_files = "--metadata" not in args
+    do_meta = "--files" not in args and only is None
+    t0 = time.time()
+    kv = {"checked": str(int(t0))}
+    rc = 0
+    damaged = []
+    if do_files:
+        damaged, files, nbytes, missing = check_files(only)
+        pk = sorted({p for p, _, _ in damaged})
+        kv.update(files=files, mib="%.0f" % (nbytes / 1048576), bad_files=len(damaged), missing=missing, bad_packages=" ".join(pk))
+        log("%d files (%.0f MiB) checked%s" % (files, nbytes / 1048576, ": damaged in %s" % " ".join(pk) if pk else ", all as installed"))
+        for p, path, why in damaged[:20]:
+            log("  %s: %s (%s)" % (p, path, why))
+        if damaged:
+            rc |= 1
+    if do_meta:
+        dev = root_device()
+        ok, detail = (None, "no root device") if not dev else check_metadata(Disk(dev))
+        kv["metadata"] = {True: "ok", False: "damaged", None: "unchecked"}[ok]
+        kv["metadata_detail"] = detail
+        log("the root's metadata: %s%s" % (kv["metadata"], " (%s)" % detail if detail else ""))
+        if ok is False:
+            rc |= 2
+    kv["seconds"] = "%.0f" % (time.time() - t0)
+    if only is None or os.path.exists(STATUS):
+        if only is not None:
+            # a check of some packages only (after putting them right): the rest as before
+            old = {}
+            try:
+                for line in open(STATUS):
+                    k, _, v = line.rstrip("\n").partition("=")
+                    old[k] = v
+            except OSError:
+                pass
+            prev = []
+            try:
+                prev = [tuple(l.rstrip("\n").split("\t")) for l in open(DAMAGED) if l.strip()]
+            except OSError:
+                pass
+            damaged = [d for d in prev if d[0] not in only] + damaged
+            old.update(checked=kv["checked"], bad_files=len(damaged), bad_packages=" ".join(sorted({d[0] for d in damaged})))
+            kv = old
+            rc = (1 if damaged else 0) | (2 if old.get("metadata") == "damaged" else 0)
+        write_status(kv, damaged)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

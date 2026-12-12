@@ -77,6 +77,12 @@ jobs:
       - name: Test the automatic updates
         run: bash tests/test_of_update.sh
 
+      # verify, the night's check of the system straight from the internal memory: a root made
+      # as the image makes it, clean and then damaged as an OpenFrame 1's MMC was found damaged,
+      # and a real package's files zeroed, changed and missing, in a Debian Trixie container.
+      - name: Test the system check
+        run: bash tests/test_verify.sh
+
       # of-update-apt, which works out and installs the updates, against real apt and dpkg in a Debian Trixie container, with made-up packages in local repositories: what's planned, what's held back and why, apps removed only when they must be, packages on hold, what's left unused, and its progress.
       - name: Test working out and installing updates
         run: bash tests/test_of_update_apt.sh

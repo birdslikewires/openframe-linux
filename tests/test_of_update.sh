@@ -4,7 +4,8 @@
 # nothing after a recent update and runs after an old one; everything is downloaded before
 # anything is installed; nothing waiting means no downloads; failures are recorded;
 # status says what Sprite needs; a restart waits while an update is being installed; "now"
-# doesn't look again just after a look; the night's run restarts when one's needed; and the
+# doesn't look again just after a look; the night's run restarts when one's needed; the
+# system check's damaged packages go in again and damaged records restart it; and the
 # owner's time (updates.txt) sets the night timer.
 # It needs root, /run and /var/lib, so it runs itself in a Debian Trixie container (Docker)
 # unless it's root already:
@@ -422,6 +423,56 @@ reset
 touch /run/reboot-required
 "$U" run now >/dev/null 2>&1
 ! grep -q "^systemctl reboot" /tmp/calls && ok "Update now doesn't restart by itself" || bad "Update now doesn't restart by itself" "$(cat /tmp/calls)"
+
+# The system check (verify, a stand-in here: VERIFY_RC is what it exits with, VERIFY_BAD the
+# damaged.list it leaves): a package it finds damaged is installed again at its version, then
+# checked again; damaged records restart the night's run, with the root marked as having errors.
+cat > /stub/verify <<'VERIFY'
+#!/bin/bash
+echo "verify $*" >> /tmp/calls
+mkdir -p /tmp/verifydir
+if [ "$1 ${2:-}" = "check --packages" ]; then : > /tmp/verifydir/damaged.list; exit 0; fi
+cp /tmp/VERIFY_BAD /tmp/verifydir/damaged.list 2>/dev/null || : > /tmp/verifydir/damaged.list
+exit "$(cat /tmp/VERIFY_RC 2>/dev/null || echo 0)"
+VERIFY
+chmod 755 /stub/verify
+export OF_UPDATE_VERIFY=/stub/verify OF_UPDATE_VERIFYDIR=/tmp/verifydir OF_UPDATE_EXT4SYS=/tmp/ext4sys
+BASHV=$(/usr/bin/dpkg-query -W -f='${Version}' bash)
+FSDEV=$(findmnt -n -o SOURCE /); TRIG="/tmp/ext4sys/${FSDEV##*/}/trigger_fs_error"
+vreset() { reset; rm -f /tmp/VERIFY_RC /tmp/VERIFY_BAD "$TRIG"; rm -rf /tmp/verifydir; mkdir -p "${TRIG%/*}"; }
+
+vreset
+"$U" run night >/dev/null 2>&1
+grep -q "^verify check$" /tmp/calls && ! grep -q -- "--reinstall" /tmp/calls && ! grep -q "^systemctl reboot" /tmp/calls &&
+	ok "the night's run checks the system first; nothing damaged, nothing installed again" ||
+	bad "the night's run checks the system first; nothing damaged, nothing installed again" "$(cat /tmp/calls)"
+
+vreset; echo 1 > /tmp/VERIFY_RC; printf 'bash\t/usr/bin/bash\tzeros\n' > /tmp/VERIFY_BAD
+"$U" run night >/dev/null 2>&1
+grep -q "^apt-get install -y -q --reinstall bash=$BASHV$" /tmp/calls && grep -q "^verify check --packages bash$" /tmp/calls &&
+	[ "$(grep -n -- '--reinstall' /tmp/calls | cut -d: -f1)" -lt "$(grep -n '^of-update-apt upgrade' /tmp/calls | cut -d: -f1)" ] &&
+	! grep -q "^systemctl reboot" /tmp/calls &&
+	ok "a damaged package goes in again at its version, before the upgrade, and is checked again" ||
+	bad "a damaged package goes in again at its version, before the upgrade, and is checked again" "$(cat /tmp/calls)"
+
+vreset; echo 2 > /tmp/VERIFY_RC
+"$U" run night >/dev/null 2>&1
+tail -1 /tmp/calls | grep -q "^systemctl reboot" && grep -q "damaged records" "$TRIG" 2>/dev/null &&
+	ok "damaged records: the night's run restarts with the root marked for a full check" ||
+	bad "damaged records: the night's run restarts with the root marked for a full check" "$(cat /tmp/calls)"
+
+vreset; echo 3 > /tmp/VERIFY_RC; printf 'bash\t/usr/bin/bash\tzeros\n' > /tmp/VERIFY_BAD
+"$U" run now >/dev/null 2>&1
+! grep -q "^verify" /tmp/calls && ! grep -q -- "--reinstall" /tmp/calls && ! grep -q "^systemctl reboot" /tmp/calls &&
+	ok "Update now doesn't check, put right or restart" || bad "Update now doesn't check, put right or restart" "$(cat /tmp/calls)"
+
+vreset; echo 3 > /tmp/VERIFY_RC; printf 'bash\t/usr/bin/bash\tzeros\n' > /tmp/VERIFY_BAD
+mkdir -p /boot/settings; echo automatic=no > /boot/settings/updates.txt
+"$U" run night >/dev/null 2>&1; rm -f /boot/settings/updates.txt
+grep -q "^verify check$" /tmp/calls && ! grep -qE "apt-get|of-update-apt|systemctl reboot" /tmp/calls && [ ! -e "$TRIG" ] &&
+	ok "automatic off: the night's run still checks, but installs and restarts nothing" ||
+	bad "automatic off: the night's run still checks, but installs and restarts nothing" "$(cat /tmp/calls)"
+vreset; unset OF_UPDATE_VERIFY OF_UPDATE_VERIFYDIR OF_UPDATE_EXT4SYS
 
 # The owner's time: updates.txt sets the night timer (a drop-in, none for the default).
 reset
