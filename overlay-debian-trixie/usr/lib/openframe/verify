@@ -14,7 +14,11 @@
 # apart from settings files (conffiles: the owner's or the scripts' to change), the boot volume
 # (FAT: the kernels there have of-kernel-check), files a diversion moved, and the few the image
 # changes on purpose (SKIP). A file that's missing counts only if dpkg didn't leave it out on
-# purpose (path-exclude) or the image didn't delete it (REMOVED). Packages with a damaged file go in damaged.list, for of-update to
+# purpose (path-exclude) or the image didn't delete it (REMOVED). A file the card won't give back
+# (an I/O or checksum error) counts as damaged. And every installed package's own records must be
+# there (its .list, and its .md5sums if it has files), and everything its .list names in the
+# system's folders (/usr, /opt and the merged /bin, /sbin, /lib), symbolic links included, which
+# the checksums don't cover. Packages with a damaged file go in damaged.list, for of-update to
 # install again.
 #
 # Metadata: the root's superblock, its group descriptors, its block and inode bitmaps, and every
@@ -27,14 +31,18 @@
 #
 # Results in /var/lib/openframe-verify/status (key=value: checked, seconds, files, mib,
 # bad_files, bad_packages, missing, metadata ok|damaged|unchecked, metadata_detail) and
-# damaged.list (package, path, why; tab-separated). Exit 0 if all's well, 1 if a package is
-# damaged, 2 if the metadata is (3 for both), 4 if it couldn't check.
+# damaged.list (package, path, why; tab-separated). The exit code is a sum: 1 if a package is
+# damaged, 2 if the metadata is, 4 if something couldn't be checked or the results couldn't be
+# kept; 0 if all's well. It's never more than 7 (anything else came from the shell or the kernel:
+# it couldn't run at all), whatever goes wrong.
+import errno
 import fnmatch
 import glob
 import hashlib
 import mmap
 import os
 import socket
+import stat
 import struct
 import sys
 import time
@@ -51,6 +59,11 @@ SKIP = {
 # dpkg still lists it: missing from these is no loss.
 REMOVED = ("/usr/share/doc/*", "/usr/share/man/*", "/usr/share/doc-base/*",
            "/usr/share/locale/*/LC_MESSAGES/*.mo", "/usr/src/*", "/usr/share/sounds/alsa/*")
+# The system's own folders: what the packages' lists name here must be there. (Not /etc, /var and
+# the like, where the system and its owner change things.)
+SYSTEM = ("/usr/", "/opt/", "/bin/", "/sbin/", "/lib/", "/lib32/", "/lib64/", "/libx32/")
+# Errors that mean the card gave back something it shouldn't have: the file counts as damaged.
+UNREADABLE = {errno.EIO, errno.EBADMSG, errno.EUCLEAN}
 SETTLE = 40     # seconds between the reads of a suspect block
 BUF = 1 << 20   # O_DIRECT reads: 1 MiB at a time, aligned
 
@@ -64,12 +77,15 @@ def log(msg):
 # ---- files
 
 def md5_direct(path):
-    """The file's md5 and size, read straight from the card, or None if it couldn't be read. (A
-    file that can't be read that way is read through the cache: never so on the root's ext4,
-    but so in a container's overlay, where the tests run.)"""
+    """The file's md5 and size, read straight from the card, "unreadable" if the card gave an
+    error, or None if it couldn't be read for another reason. (A file that can't be read that way
+    is read through the cache: never so on the root's ext4, but so in a container's overlay,
+    where the tests run.)"""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECT | os.O_NOFOLLOW)
     except OSError as e:
+        if e.errno in UNREADABLE:
+            return "unreadable"
         return md5_cached(path) if e.errno == 22 else None   # EINVAL: no direct reads here
     h = hashlib.md5()
     total = 0
@@ -83,6 +99,8 @@ def md5_direct(path):
             if n < BUF:
                 break
     except OSError as e:
+        if e.errno in UNREADABLE:
+            return "unreadable"
         return md5_cached(path) if e.errno == 22 else None
     finally:
         os.close(fd)
@@ -98,8 +116,28 @@ def md5_cached(path):
                 h.update(chunk)
                 total += len(chunk)
         return h.hexdigest(), total
-    except OSError:
-        return None
+    except OSError as e:
+        return "unreadable" if e.errno in UNREADABLE else None
+
+
+def installed():
+    """The installed packages, as their records in /var/lib/dpkg/info are named (pkg, or pkg:arch
+    for one that can be installed for several architectures), from dpkg's status. Raises OSError
+    if the status can't be read."""
+    out = []
+    with open("/var/lib/dpkg/status", errors="surrogateescape") as f:
+        text = f.read()
+    for para in text.split("\n\n"):
+        fields = {}
+        for line in para.splitlines():
+            if line[:1] not in (" ", "\t") and ":" in line:
+                k, _, v = line.partition(":")
+                fields[k] = v.strip()
+        if fields.get("Status", "").endswith(" installed") and fields.get("Package"):
+            name, arch = fields["Package"], fields.get("Architecture", "")
+            multi = fields.get("Multi-Arch") == "same"
+            out.append((name, name + ":" + arch if multi and arch else name))
+    return out
 
 
 def diversions():
@@ -131,12 +169,58 @@ def excluded_globs():
     return pats
 
 
+def check_records(only, div, excl):
+    """Each installed package's records, and what its list names in the system's folders, there:
+    a list of (package, path, why), and how many were missing."""
+    bad = []
+    missing = 0
+    for name, rec in installed():
+        if only and name not in only and rec not in only:
+            continue
+        listf = os.path.join(INFO, rec + ".list")
+        try:
+            paths = [l.rstrip("\n") for l in open(listf, errors="surrogateescape") if l.strip()]
+        except FileNotFoundError:
+            bad.append((name, listf, "missing"))
+            continue
+        except OSError as e:
+            if e.errno in UNREADABLE:
+                bad.append((name, listf, "unreadable"))
+            continue
+        files_in = False
+        for path in paths:
+            if not path.startswith(SYSTEM) or path.startswith("/boot/"):
+                continue
+            try:
+                st = os.lstat(path)
+                if stat.S_ISREG(st.st_mode):
+                    files_in = True
+                continue
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                if e.errno in UNREADABLE:
+                    bad.append((name, path, "unreadable"))
+                continue
+            d = div.get(path)
+            if d and os.path.lexists(d[0]):
+                continue
+            if any(fnmatch.fnmatchcase(path, p) for p in excl):
+                continue
+            missing += 1
+            bad.append((name, path, "missing"))
+        if files_in and not os.path.exists(os.path.join(INFO, rec + ".md5sums")):
+            bad.append((name, os.path.join(INFO, rec + ".md5sums"), "missing"))
+    return bad, missing
+
+
 def check_files(only=None):
     root_dev = os.stat("/").st_dev
     div = diversions()
     excl = excluded_globs() + list(REMOVED)
-    bad = []          # (package, path, why)
-    files = nbytes = missing = 0
+    bad, missing = check_records(only, div, excl)          # (package, path, why)
+    listed = {(p, path) for p, path, _ in bad}
+    files = nbytes = 0
     for md5f in sorted(glob.glob(os.path.join(INFO, "*.md5sums"))):
         pkg = os.path.basename(md5f)[:-len(".md5sums")]
         name = pkg.split(":")[0]
@@ -150,7 +234,9 @@ def check_files(only=None):
                 pass
         try:
             lines = open(md5f, errors="surrogateescape").read().splitlines()
-        except OSError:
+        except OSError as e:
+            if e.errno in UNREADABLE:
+                bad.append((name, md5f, "unreadable"))
             continue
         for line in lines:
             want, _, rel = line.partition("  ")
@@ -165,23 +251,30 @@ def check_files(only=None):
             try:
                 st = os.stat(path)
             except FileNotFoundError:
-                if not any(fnmatch.fnmatchcase(path, p) for p in excl):
+                if (name, path) not in listed and not any(fnmatch.fnmatchcase(path, p) for p in excl):
                     missing += 1
                     bad.append((name, path, "missing"))
                 continue
-            except OSError:
+            except OSError as e:
+                if e.errno in UNREADABLE:
+                    bad.append((name, path, "unreadable"))
                 continue
             if st.st_dev != root_dev or not os.path.isfile(path):
                 continue
             got = md5_direct(path)
             if got is None:
                 continue
+            if got == "unreadable":
+                bad.append((name, path, "unreadable"))
+                continue
             files += 1
             nbytes += got[1]
             if got[0] != want:
                 # read once more before blaming the card (a file replaced while we read it)
                 again = md5_direct(path)
-                if again and again[0] != want:
+                if again == "unreadable":
+                    bad.append((name, path, "unreadable"))
+                elif again and again[0] != want:
                     bad.append((name, path, "zeros" if again[0] == zeros_md5(st.st_size) else "changed"))
     return bad, files, nbytes, missing
 
@@ -273,6 +366,10 @@ def check_metadata(disk, settle=SETTLE):
         return None, "no ext4 superblock"
     if not u32(sb, 0x64) & 0x400:
         return None, "no metadata checksums"
+    # laid out in ways these checks don't follow: meta_bg (descriptors spread through the groups),
+    # bigalloc (clusters), and incompatible features newer than these
+    if u32(sb, 0x60) & ~0x3FFFF & 0xFFFFFFFF or u32(sb, 0x60) & 0x10 or u32(sb, 0x64) & 0x200:
+        return None, "a layout it doesn't check"
     bs = 1024 << u32(sb, 0x18)
     if bs != disk.bs:
         return None, "block size %d" % bs
@@ -399,6 +496,19 @@ def root_device():
 
 
 def main(argv):
+    try:
+        return run(argv)
+    except Exception as e:   # anything unforeseen (the card, a full root): said, and kept if it can be
+        log("couldn't check: %s: %s" % (type(e).__name__, e))
+        try:
+            write_status({"checked": str(int(time.time())), "metadata": "unchecked",
+                          "metadata_detail": "couldn't check: %s" % type(e).__name__}, [])
+        except Exception:
+            pass
+        return 4
+
+
+def run(argv):
     if len(argv) >= 4 and argv[1] == "image":
         ok, detail = check_metadata(Disk(argv[2], int(argv[3]), direct=False), settle=0)
         print("metadata=%s%s" % ({True: "ok", False: "damaged", None: "unchecked"}[ok], " (%s)" % detail if detail else ""))
@@ -428,12 +538,17 @@ def main(argv):
             rc |= 1
     if do_meta:
         dev = root_device()
-        ok, detail = (None, "no root device") if not dev else check_metadata(Disk(dev))
+        try:
+            ok, detail = (None, "no root device") if not dev else check_metadata(Disk(dev))
+        except OSError as e:
+            ok, detail = None, "couldn't read it: %s" % (os.strerror(e.errno) if e.errno else e)
         kv["metadata"] = {True: "ok", False: "damaged", None: "unchecked"}[ok]
         kv["metadata_detail"] = detail
         log("the root's metadata: %s%s" % (kv["metadata"], " (%s)" % detail if detail else ""))
         if ok is False:
             rc |= 2
+        elif ok is None and dev:
+            rc |= 4
     kv["seconds"] = "%.0f" % (time.time() - t0)
     if only is None or os.path.exists(STATUS):
         if only is not None:
@@ -454,7 +569,17 @@ def main(argv):
             old.update(checked=kv["checked"], bad_files=len(damaged), bad_packages=" ".join(sorted({d[0] for d in damaged})))
             kv = old
             rc = (1 if damaged else 0) | (2 if old.get("metadata") == "damaged" else 0)
-        write_status(kv, damaged)
+        try:
+            write_status(kv, damaged)
+        except OSError as e:
+            # (a full root, or one made read-only): nothing stale left for of-update to act on
+            log("the results couldn't be kept: %s" % e)
+            for f in (DAMAGED, STATUS):
+                try:
+                    os.unlink(f)
+                except OSError:
+                    pass
+            rc = (rc & 2) | 4
     return rc
 
 

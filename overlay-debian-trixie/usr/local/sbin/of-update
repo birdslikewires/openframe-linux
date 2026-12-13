@@ -66,11 +66,15 @@
 ##  straight from the internal memory (/usr/lib/openframe/verify, in openframe-scripts): every
 ##  package's files against their checksums, and the root filesystem's own records against theirs.
 ##  At the end, so it sees what the update's own writing did, before the night's restart. A package
-##  with a damaged file is installed again, at the version it's at. Damaged records can't be put
-##  right while the system runs from them, so the night's restart then happens whatever, with the
-##  root marked as having errors, and the boot-time check repairs it (fsck.repair=yes; it goes
-##  through the whole root at every start anyway, openframe-scripts setting its maximum mount count
-##  to 1). With automatic updates off, the check still runs and says what it found, but nothing's
+##  with a damaged file is installed again, at the version it's at: at most ten a run, and never
+##  again a version that was still damaged straight after. Damaged records can't be put right while
+##  the system runs from them, so the night's restart then happens whatever, before anything's
+##  installed, and the boot-time check repairs them (fsck.repair=yes; it goes through the whole root
+##  at every start, openframe-scripts setting its maximum mount count to 1, or the root's marked as
+##  having errors if not). Not twice for the same damage, though: what a full check leaves is no
+##  restart's to put right. If the check can't run at all, Python (which it's written in) is likely
+##  what's damaged, so Python's packages are installed again, with apt-get, and it's tried once
+##  more. With automatic updates off, the check still runs and says what it found, but nothing's
 ##  installed or restarted.
 ##
 ##  /run/of-update/state is the state now (anyone may read it: Sprite shows a sign in its
@@ -349,26 +353,74 @@ alarm_soon() {
 }
 
 # The system checked straight from the internal memory (verify, above): sets NEED_FSCK if the
-# root's records are damaged. Never stops the run.
+# root's records are damaged, unless a full check has already been through the same damage
+# (fsck-restart: what verify said before the last restart for one). Never stops the run.
+# verify's own exit codes are 0 to 7 (1 packages damaged, 2 records damaged, 4 not everything
+# could be checked); anything else is the shell's or the kernel's: it couldn't run at all. Then,
+# with "fix", Python's packages are installed again and it's run once more.
 VERIFY="${OF_UPDATE_VERIFY:-/usr/lib/openframe/verify}"
 VERIFYDIR="${OF_UPDATE_VERIFYDIR:-/var/lib/openframe-verify}"
 EXT4SYS="${OF_UPDATE_EXT4SYS:-/sys/fs/ext4}"
+MAXREPAIR=10
 NEED_FSCK=0
 check_system() {
+	local rc DETAIL
 	[ -x "$VERIFY" ] || return 0
 	nice -n 10 ionice -c 3 "$VERIFY" check
-	(( $? & 2 )) && { log "the root filesystem's records on the internal memory are damaged: a full check as it next starts"; NEED_FSCK=1; }
+	rc=$?
+	if (( rc > 7 )); then
+		[ "${1:-}" = fix ] || { log "the system check couldn't run (exit $rc)"; return 0; }
+		log "the system check couldn't run (exit $rc): Python may be damaged, so installing it again"
+		reinstall_python
+		nice -n 10 ionice -c 3 "$VERIFY" check
+		rc=$?
+		(( rc > 7 )) && { log "the system check still couldn't run (exit $rc)"; return 0; }
+	fi
+	(( rc & 4 )) && log "the system check couldn't look at everything"
+	if (( rc & 2 )); then
+		DETAIL=$(sed -n 's/^metadata_detail=//p' "$VERIFYDIR/status" 2>/dev/null)
+		if [ -n "$DETAIL" ] && [ "$DETAIL" = "$(cat "$VERIFYDIR/fsck-restart" 2>/dev/null)" ]; then
+			log "the root's records look damaged as they did before the last full check ($DETAIL): no restart for it again"
+		else
+			log "the root filesystem's records on the internal memory are damaged: a full check as it next starts"
+			NEED_FSCK=1
+		fi
+	elif grep -qx "metadata=ok" "$VERIFYDIR/status" 2>/dev/null; then
+		rm -f "$VERIFYDIR/fsck-restart"
+	fi
 	return 0
 }
 
-# Installs again, at the version they're at, the packages check_system found damaged, then checks
-# them again. One that can't be downloaded at that version any more stays in damaged.list, for the
-# next run (by when the update that replaced it may be installed).
+# Python's own packages (python3-minimal, python3.13-minimal, libpython3.13-minimal and so on),
+# installed again at their versions, with apt-get, which isn't written in Python.
+reinstall_python() {
+	local WANT
+	WANT=$(dpkg-query -W -f '${db:Status-Abbrev}\t${Package}=${Version}\n' python3 python3-minimal 'python3.[0-9]*' \
+		'libpython3.[0-9]*-minimal' 'libpython3.[0-9]*-stdlib' 2>/dev/null | awk -F'\t' '$1 ~ /^ii/ { print $2 }')
+	[ -n "$WANT" ] || return 0
+	set_state installing
+	# shellcheck disable=SC2086
+	apt-get install -y -q --reinstall $WANT || log "Python's packages couldn't be installed again"
+	apt-get clean
+	set_state preparing
+}
+
+# Installs again, at the version they're at, the packages check_system found damaged (at most
+# MAXREPAIR a run, the rest at the next), then checks them again. One that can't be downloaded at
+# that version any more stays in damaged.list, for the next run (by when the update that replaced
+# it may be installed). One still damaged straight after is noted (stuck) and not tried again at
+# that version: a file that differs from its package however often it's installed isn't damage
+# this can put right.
 repair_system() {
-	local P V A WANT=()
+	local P V A WANT=() STUCK="$VERIFYDIR/stuck"
 	[ -s "$VERIFYDIR/damaged.list" ] || return 0
 	for P in $(cut -f1 "$VERIFYDIR/damaged.list" | sort -u); do
-		V=$(dpkg-query -W -f '${Version}' "$P" 2>/dev/null) && [ -n "$V" ] && WANT+=("$P=$V")
+		V=$(dpkg-query -W -f '${Version}' "$P" 2>/dev/null) && [ -n "$V" ] || continue
+		if grep -qxF "$P=$V" "$STUCK" 2>/dev/null; then
+			log "$P=$V was still damaged after being installed again before: not again"
+			continue
+		fi
+		(( ${#WANT[@]} < MAXREPAIR )) && WANT+=("$P=$V")
 	done
 	(( ${#WANT[@]} )) || return 0
 	log "damaged on the internal memory, so installing again: ${WANT[*]}"
@@ -378,7 +430,16 @@ repair_system() {
 			apt-get install -y -q --reinstall "$A" || log "${A%%=*} couldn't be installed again"
 		done
 	fi
+	apt-get clean
+	set_state preparing
 	"$VERIFY" check --packages "${WANT[@]%%=*}"
+	# installed, and still damaged: noted
+	for A in "${WANT[@]}"; do
+		[ "$(dpkg-query -W -f '${Version}' "${A%%=*}" 2>/dev/null)" = "${A#*=}" ] || continue
+		cut -f1 "$VERIFYDIR/damaged.list" 2>/dev/null | grep -qxF "${A%%=*}" || continue
+		grep -qxF "$A" "$STUCK" 2>/dev/null || echo "$A" >> "$STUCK"
+		log "${A%%=*} is still damaged after being installed again"
+	done
 }
 
 # The end of an automatic run, however it went (the EXIT trap): the system checked, after the
@@ -387,9 +448,13 @@ repair_system() {
 # restart.
 run_end() {
 	if [ "$REASON" != now ]; then
-		check_system
+		set_state preparing
+		check_system fix
 		if [ -s "$VERIFYDIR/damaged.list" ]; then
-			if alarm_soon; then
+			if (( NEED_FSCK )); then
+				# not onto records known to be damaged: after the full check (the next run)
+				log "the damaged packages are left until the root has had its full check"
+			elif alarm_soon; then
 				log "an alarm is due or ringing: the damaged packages are left for the next run"
 			else
 				repair_system
@@ -411,13 +476,19 @@ night_restart() {
 		alarm_soon && { log "an alarm is still due or ringing: the restart is left for the next night"; return 0; }
 	fi
 	if (( NEED_FSCK )); then
-		# The root marked as having errors, so the boot-time check goes through all of it. The kernel
-		# makes it read-only as it does (errors=remount-ro): the restart follows straight away.
+		# What verify found, so the next run knows whether the full check put it right. The boot-time
+		# check goes through the whole root at every start when its maximum mount count is 1
+		# (openframe-scripts); if it isn't, the root's marked as having errors, so it does. (The kernel
+		# makes the root read-only as it's marked, errors=remount-ro: the restart follows straight away.)
 		log "restarting for a full check of the root filesystem"
-		sync
 		local DEV
+		sed -n 's/^metadata_detail=//p' "$VERIFYDIR/status" > "$VERIFYDIR/fsck-restart.new" 2>/dev/null &&
+			mv -f "$VERIFYDIR/fsck-restart.new" "$VERIFYDIR/fsck-restart"
+		sync
 		DEV=$(findmnt -n -o SOURCE /)
-		echo "verify: damaged records on the internal memory" > "$EXT4SYS/${DEV##*/}/trigger_fs_error"
+		if [ "$(dumpe2fs -h "$DEV" 2>/dev/null | sed -n 's/^Maximum mount count: *//p')" != 1 ]; then
+			echo "verify: damaged records on the internal memory" > "$EXT4SYS/${DEV##*/}/trigger_fs_error"
+		fi
 	else
 		log "restarting to finish updating ($(tr '\n' ' ' < /run/reboot-required.pkgs 2>/dev/null))"
 	fi
@@ -493,6 +564,8 @@ run)
 	exec 9>"$LOCK"
 	flock -n 9 || { log "an update is already running"; exit 0; }
 	trap run_end EXIT
+	# stopped (the system shutting down, or the unit's time up): no check then, just out
+	trap 'trap - EXIT; set_state idle; exit 143' TERM INT
 	KIND=update
 	CHECKED=$(get checked)
 	UP=$(cut -d. -f1 /proc/uptime)

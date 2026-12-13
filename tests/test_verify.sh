@@ -5,7 +5,9 @@
 # table with other data ORed into it, inode table blocks read back as zeros, a bitmap), and the
 # superblock and a group descriptor, each with the kernel's crc32c and with Python's; damage to
 # file data alone isn't the metadata's. Then the file check against a real package (bc): as
-# installed, zeroed, changed, missing, and missing only from what the image deletes anyway. It
+# installed, zeroed, changed, missing, and missing only from what the image deletes anyway; a
+# link its list names; its records lost; every package in the container as installed; and
+# results that can't be kept, or a dpkg status that can't be read, giving exit 4. It
 # runs in a Debian Trixie container (Docker) unless it's in one already, and installs
 # e2fsprogs and bc there.
 #   bash tests/test_verify.sh [path to verify]
@@ -104,6 +106,35 @@ if [ -n "$DOC" ]; then
 	rm -f "/$DOC"
 	files "a doc file missing (the image deletes them)" 0 "all as installed"
 fi
+
+cp -a "$T/bc.orig" /usr/bin/bc
+# A symbolic link its list names (the checksums don't cover links): there, then gone
+ln -s bc /usr/bin/bc-link; cp -a /var/lib/dpkg/info/bc.list "$T/bc.list"; echo /usr/bin/bc-link >> /var/lib/dpkg/info/bc.list
+files "a link bc's list names, there" 0 "all as installed"
+rm /usr/bin/bc-link
+files "a link bc's list names, gone" 1 "/usr/bin/bc-link (missing)"
+cp -a "$T/bc.list" /var/lib/dpkg/info/bc.list
+# bc's own records lost
+mv /var/lib/dpkg/info/bc.md5sums "$T/"
+files "bc's checksums lost" 1 "bc.md5sums (missing)"
+mv "$T/bc.md5sums" /var/lib/dpkg/info/
+mv /var/lib/dpkg/info/bc.list "$T/"
+files "bc's list lost" 1 "bc.list (missing)"
+mv "$T/bc.list" /var/lib/dpkg/info/
+files "bc's records back" 0 "all as installed"
+
+# Everything installed here, as it is: nothing missing or damaged
+out=$(python3 "$SRC" check --files 2>&1); rc=$?
+if [ $rc = 0 ] && [[ "$out" == *"all as installed"* ]]; then ok "every package in a fresh system, as installed"; else bad "every package in a fresh system, as installed (rc $rc)" "$out"; fi
+# The results can't be kept: said, and the exit code says so, with no traceback
+touch "$T/afile"
+out=$(OF_VERIFY_VARDIR="$T/afile/var" python3 "$SRC" check --files 2>&1); rc=$?
+if [ $rc = 4 ] && [[ "$out" == *"couldn't be kept"* ]] && [[ "$out" != *Traceback* ]]; then ok "results that can't be kept: exit 4"; else bad "results that can't be kept: exit 4 (rc $rc)" "$out"; fi
+# dpkg's status unreadable: it couldn't check (4), and says so
+mv /var/lib/dpkg/status "$T/status"
+out=$(python3 "$SRC" check --files 2>&1); rc=$?
+mv "$T/status" /var/lib/dpkg/status
+if [ $rc = 4 ] && [[ "$out" == *"couldn't check"* ]] && [[ "$out" != *Traceback* ]]; then ok "dpkg's status gone: exit 4"; else bad "dpkg's status gone: exit 4 (rc $rc)" "$out"; fi
 
 if [ $FAILS -eq 0 ]; then echo "All passed."; else echo "$FAILS failed."; fi
 exit $(( FAILS > 0 ))

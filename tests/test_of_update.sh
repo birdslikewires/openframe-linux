@@ -5,7 +5,8 @@
 # anything is installed; nothing waiting means no downloads; failures are recorded;
 # status says what Sprite needs; a restart waits while an update is being installed; "now"
 # doesn't look again just after a look; the night's run restarts when one's needed; the
-# system check at its end puts damaged packages right and restarts for damaged records; and the
+# system check at its end puts damaged packages right and restarts for damaged records (not onto
+# them, not twice for the same, and with Python put right if the check can't run); and the
 # owner's time (updates.txt) sets the night timer.
 # It needs root, /run and /var/lib, so it runs itself in a Debian Trixie container (Docker)
 # unless it's root already:
@@ -73,6 +74,7 @@ L=/var/lib/of-update/pending.list H=/var/lib/of-update/held.list
 mkdir -p /var/lib/of-update
 # lists: as apt-get update --error-on=any said it (UPDATE_FAIL: unreachable; NO_TESTING: a testing suite not there yet), its percent in the state file
 if [ "$1" = lists ]; then
+	[ -e /tmp/SLOW ] && sleep 4
 	[ -e /tmp/LISTS_CRASH ] && { printf 'Traceback (most recent call last):\n  File "of-update-apt", line 1\nMemoryError\n'; exit 1; }
 	[ -e /tmp/UPDATE_FAIL ] && { echo "E: Failed to fetch http://deb.debian.org/dists/trixie/InRelease"
 		echo "E: Some index files failed to download. They have been ignored, or old ones used instead."; exit 100; }
@@ -113,6 +115,8 @@ cat > /stub/dpkg-query <<'EOF'
 #!/bin/bash
 # After the stand-in unattended-upgrade has "installed" things (/tmp/INSTALLED: package, tab,
 # version), their versions, as of-update asks for them; before, the real dpkg-query.
+# PYPKGS: Python's packages as installed, for of-update's reinstall_python
+case " $* " in *" python3-minimal "*) [ -e /tmp/PYPKGS ] && { cat /tmp/PYPKGS; exit 0; } ;; esac
 [ -s /tmp/INSTALLED ] || exec /usr/bin/dpkg-query "$@"
 both=no
 for n in "$@"; do case "$n" in *'${Package}'*) both=yes ;; esac; done
@@ -431,15 +435,22 @@ cat > /stub/verify <<'VERIFY'
 #!/bin/bash
 echo "verify $*" >> /tmp/calls
 mkdir -p /tmp/verifydir
-if [ "$1 ${2:-}" = "check --packages" ]; then : > /tmp/verifydir/damaged.list; exit 0; fi
+# STILL_BAD: still damaged after being installed again; VERIFY_DETAIL: the damaged records it
+# reports; VERIFY_RCS: exit codes for one run after another (then VERIFY_RC)
+if [ "$1 ${2:-}" = "check --packages" ]; then [ -e /tmp/STILL_BAD ] || : > /tmp/verifydir/damaged.list; exit 0; fi
 cp /tmp/VERIFY_BAD /tmp/verifydir/damaged.list 2>/dev/null || : > /tmp/verifydir/damaged.list
+if [ -e /tmp/VERIFY_DETAIL ]; then printf 'metadata=damaged\nmetadata_detail=%s\n' "$(cat /tmp/VERIFY_DETAIL)" > /tmp/verifydir/status
+else echo metadata=ok > /tmp/verifydir/status; fi
+if [ -s /tmp/VERIFY_RCS ]; then rc=$(head -1 /tmp/VERIFY_RCS); sed -i 1d /tmp/VERIFY_RCS; exit "$rc"; fi
 exit "$(cat /tmp/VERIFY_RC 2>/dev/null || echo 0)"
 VERIFY
 chmod 755 /stub/verify
+# MAXMOUNT: the root's maximum mount count, as dumpe2fs gives it
+printf '#!/bin/bash\necho "Maximum mount count:      $(cat /tmp/MAXMOUNT 2>/dev/null || echo -1)"\n' > /stub/dumpe2fs; chmod 755 /stub/dumpe2fs
 export OF_UPDATE_VERIFY=/stub/verify OF_UPDATE_VERIFYDIR=/tmp/verifydir OF_UPDATE_EXT4SYS=/tmp/ext4sys
 BASHV=$(/usr/bin/dpkg-query -W -f='${Version}' bash)
 FSDEV=$(findmnt -n -o SOURCE /); TRIG="/tmp/ext4sys/${FSDEV##*/}/trigger_fs_error"
-vreset() { reset; rm -f /tmp/VERIFY_RC /tmp/VERIFY_BAD "$TRIG"; rm -rf /tmp/verifydir; mkdir -p "${TRIG%/*}"; }
+vreset() { reset; rm -f /tmp/VERIFY_RC /tmp/VERIFY_BAD /tmp/VERIFY_RCS /tmp/VERIFY_DETAIL /tmp/STILL_BAD /tmp/PYPKGS /tmp/MAXMOUNT /tmp/SLOW "$TRIG"; rm -rf /tmp/verifydir; mkdir -p "${TRIG%/*}"; }
 
 vreset
 "$U" run night >/dev/null 2>&1
@@ -480,6 +491,55 @@ mkdir -p /boot/settings; echo automatic=no > /boot/settings/updates.txt
 grep -q "^verify check$" /tmp/calls && ! grep -qE "apt-get|of-update-apt|systemctl reboot" /tmp/calls && [ ! -e "$TRIG" ] &&
 	ok "automatic off: the night's run still checks, but installs and restarts nothing" ||
 	bad "automatic off: the night's run still checks, but installs and restarts nothing" "$(cat /tmp/calls)"
+PY=$'ii \tpython3-minimal=3.13.5-1\nii \tlibpython3.13-minimal=3.13.5-2'
+vreset; printf '127\n0\n' > /tmp/VERIFY_RCS; echo "$PY" > /tmp/PYPKGS
+"$U" run night >/dev/null 2>&1
+grep -q "^apt-get install -y -q --reinstall python3-minimal=3.13.5-1 libpython3.13-minimal=3.13.5-2$" /tmp/calls &&
+	[ "$(grep -c '^verify check$' /tmp/calls)" = 2 ] && ! grep -q "^systemctl reboot" /tmp/calls && [ ! -e "$TRIG" ] &&
+	ok "the check can't run: Python goes in again, the check runs again, no restart" ||
+	bad "the check can't run: Python goes in again, the check runs again, no restart" "$(cat /tmp/calls)"
+
+vreset; echo 139 > /tmp/VERIFY_RC; echo "$PY" > /tmp/PYPKGS
+mkdir -p /boot/settings; echo automatic=no > /boot/settings/updates.txt
+"$U" run night >/dev/null 2>&1; rm -f /boot/settings/updates.txt
+grep -q "^verify check$" /tmp/calls && ! grep -qE "apt-get|systemctl reboot" /tmp/calls && [ ! -e "$TRIG" ] &&
+	ok "the check can't run, automatic off: nothing installed or restarted" ||
+	bad "the check can't run, automatic off: nothing installed or restarted" "$(cat /tmp/calls)"
+
+vreset; echo 3 > /tmp/VERIFY_RC; printf 'bash\t/usr/bin/bash\tzeros\n' > /tmp/VERIFY_BAD; echo "inode: 3 (1985 (checksum))" > /tmp/VERIFY_DETAIL
+"$U" run night >/dev/null 2>&1
+! grep -q -- "--reinstall" /tmp/calls && tail -1 /tmp/calls | grep -q "^systemctl reboot" &&
+	[ "$(cat /tmp/verifydir/fsck-restart 2>/dev/null)" = "inode: 3 (1985 (checksum))" ] &&
+	ok "damaged records and packages: the restart first, nothing installed onto the damage" ||
+	bad "damaged records and packages: the restart first, nothing installed onto the damage" "$(cat /tmp/calls)"
+
+vreset; echo 2 > /tmp/VERIFY_RC; echo "inode: 3 (1985 (checksum))" > /tmp/VERIFY_DETAIL
+mkdir -p /tmp/verifydir; cp /tmp/VERIFY_DETAIL /tmp/verifydir/fsck-restart
+"$U" run night >/dev/null 2>&1
+! grep -q "^systemctl reboot" /tmp/calls && [ ! -e "$TRIG" ] &&
+	ok "the same damaged records after a full check: no restart for them again" ||
+	bad "the same damaged records after a full check: no restart for them again" "$(cat /tmp/calls)"
+
+vreset; echo 2 > /tmp/VERIFY_RC; echo "block bitmap: 1 (group 7)" > /tmp/VERIFY_DETAIL; echo 1 > /tmp/MAXMOUNT
+"$U" run night >/dev/null 2>&1
+tail -1 /tmp/calls | grep -q "^systemctl reboot" && [ ! -e "$TRIG" ] &&
+	ok "damaged records, the root checked in full at every start: a plain restart" ||
+	bad "damaged records, the root checked in full at every start: a plain restart" "$(cat /tmp/calls)"
+
+vreset; echo 1 > /tmp/VERIFY_RC; printf 'bash\t/usr/bin/bash\tchanged\n' > /tmp/VERIFY_BAD; touch /tmp/STILL_BAD
+"$U" run night >/dev/null 2>&1
+A=$(grep -c -- "--reinstall bash=" /tmp/calls); : > /tmp/calls
+"$U" run night >/dev/null 2>&1
+[ "$A" = 1 ] && ! grep -q -- "--reinstall bash=" /tmp/calls && grep -qx "bash=$BASHV" /tmp/verifydir/stuck &&
+	ok "still damaged straight after going in again: not tried again at that version" ||
+	bad "still damaged straight after going in again: not tried again at that version" "$A; $(cat /tmp/calls /tmp/verifydir/stuck)"
+
+vreset; echo 0 > /tmp/PENDING; touch /tmp/SLOW
+"$U" run night >/dev/null 2>&1 & P=$!
+sleep 1; kill -TERM $P; wait $P; rc=$?
+[ $rc = 143 ] && ! grep -q "^verify" /tmp/calls && [ "$(field state)" = idle ] &&
+	ok "stopped during the night's run: out, with no check" ||
+	bad "stopped during the night's run: out, with no check (rc $rc)" "$(cat /tmp/calls)"
 vreset; unset OF_UPDATE_VERIFY OF_UPDATE_VERIFYDIR OF_UPDATE_EXT4SYS
 
 # The owner's time: updates.txt sets the night timer (a drop-in, none for the default).
