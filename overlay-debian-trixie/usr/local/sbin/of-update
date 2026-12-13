@@ -369,9 +369,13 @@ VERIFYDIR="${OF_UPDATE_VERIFYDIR:-/var/lib/openframe-verify}"
 EXT4SYS="${OF_UPDATE_EXT4SYS:-/sys/fs/ext4}"
 MAXREPAIR=10
 NEED_FSCK=0
+CHECK_KEPT=0     # the status is this check's (not an older one's it couldn't replace)
+VRC=0       # verify's exit code
 check_system() {
-	local rc DETAIL
+	local rc DETAIL="" T0 C
+	CHECK_KEPT=0 VRC=0
 	[ -x "$VERIFY" ] || return 0
+	T0=$(date +%s)
 	nice -n 10 ionice -c 3 "$VERIFY" check
 	rc=$?
 	if (( rc > 7 )); then
@@ -382,9 +386,12 @@ check_system() {
 		rc=$?
 		(( rc > 7 )) && { log "the system check still couldn't run (exit $rc)"; return 0; }
 	fi
+	VRC=$rc
+	C=$(sed -n 's/^checked=//p' "$VERIFYDIR/status" 2>/dev/null)
+	if [[ "$C" =~ ^[0-9]+$ ]] && (( C >= T0 )); then CHECK_KEPT=1; else log "the system check's results couldn't be kept"; fi
 	(( rc & 4 )) && log "the system check couldn't look at everything"
 	if (( rc & 2 )); then
-		DETAIL=$(sed -n 's/^metadata_detail=//p' "$VERIFYDIR/status" 2>/dev/null)
+		(( CHECK_KEPT )) && DETAIL=$(sed -n 's/^metadata_detail=//p' "$VERIFYDIR/status" 2>/dev/null)
 		if [ -n "$DETAIL" ] && [ "$DETAIL" = "$(cat "$VERIFYDIR/fsck-restart" 2>/dev/null)" ]; then
 			log "the root's records look damaged as they did before the last full check ($DETAIL): no restart for it again"
 		else
@@ -417,8 +424,10 @@ reinstall_python() {
 # it may be installed). One still damaged straight after is noted (stuck) and not tried again at
 # that version: a file that differs from its package however often it's installed isn't damage
 # this can put right.
+REPAIRED_BAD=()   # installed again by repair_system, and still damaged
 repair_system() {
-	local P V A WANT=() STUCK="$VERIFYDIR/stuck"
+	local P V A WANT=() IN=() STUCK="$VERIFYDIR/stuck"
+	REPAIRED_BAD=()
 	[ -s "$VERIFYDIR/damaged.list" ] || return 0
 	for P in $(cut -f1 "$VERIFYDIR/damaged.list" | sort -u); do
 		V=$(dpkg-query -W -f '${Version}' "$P" 2>/dev/null) && [ -n "$V" ] || continue
@@ -431,56 +440,100 @@ repair_system() {
 	(( ${#WANT[@]} )) || return 0
 	log "damaged on the internal memory, so installing again: ${WANT[*]}"
 	set_state installing
-	if ! apt-get install -y -q --reinstall "${WANT[@]}"; then
+	if apt-get install -y -q --reinstall "${WANT[@]}"; then
+		IN=("${WANT[@]}")
+	else
 		for A in "${WANT[@]}"; do
-			apt-get install -y -q --reinstall "$A" || log "${A%%=*} couldn't be installed again"
+			if apt-get install -y -q --reinstall "$A"; then IN+=("$A"); else log "${A%%=*} couldn't be installed again"; fi
 		done
 	fi
 	apt-get clean
 	set_state preparing
 	"$VERIFY" check --packages "${WANT[@]%%=*}"
-	# installed, and still damaged: noted
-	for A in "${WANT[@]}"; do
+	# installed (not just tried: one that couldn't be fetched is tried again next time), and still
+	# damaged: noted
+	for A in ${IN[@]+"${IN[@]}"}; do
 		[ "$(dpkg-query -W -f '${Version}' "${A%%=*}" 2>/dev/null)" = "${A#*=}" ] || continue
 		cut -f1 "$VERIFYDIR/damaged.list" 2>/dev/null | grep -qxF "${A%%=*}" || continue
 		grep -qxF "$A" "$STUCK" 2>/dev/null || echo "$A" >> "$STUCK"
+		REPAIRED_BAD+=("${A%%=*}")
 		log "${A%%=*} is still damaged after being installed again"
 	done
 }
 
 # Whether the damage check_system found is past mending (above): sets RECOVER and keeps it in
-# $VERIFYDIR/recovery (why=, detail=, since=), which the interface watches, asking the owner to
-# reinstall from a USB stick. With "repaired", packages have been installed again since the check,
-# so damaged ones the system needs to start are past mending too. A check that finds nothing
-# damaged takes it away again.
+# $VERIFYDIR/recovery (why=, detail=, since=), or in /run if the root won't take it, which the
+# interface watches, asking the owner to reinstall from a USB stick. Past mending:
+#  - records: damaged inodes the system needs (metadata_critical, which the boot-time check might
+#    delete), groups whose inodes couldn't be looked at (metadata_unknown), damaged inodes still
+#    there after a full check (fsck-restart), or damaged records with results that couldn't be kept
+#    (the root's gone read-only). Other damaged inodes get the full check as it next starts.
+#  - files: a package the system needs, installed again (with "repaired") and still damaged, or
+#    damaged while the records are too, so it can neither be installed again nor started from.
+# A check that finds neither, with the records looked at and none of their inodes damaged, takes
+# it away again.
 RECOVER=0
 RECOVERY="$VERIFYDIR/recovery"
+RECOVERY_RUN="${OF_UPDATE_RUNDIR:-/run/openframe-verify}/recovery"
+PING="${OF_UPDATE_PING:-/opt/sprite/libexec/sprite-ping}"
+
+# A check-in message now (sprite-ping's, with event $1), as well as the hourly ones: if sprite's
+# there and its messages aren't turned off, sent as sprite-ping.service sends (a throwaway user
+# that can't see /boot), without waiting on it. So BirdsLikeWires hears straight away.
+ping_event() {
+	[ -x "$PING" ] && "$PING" allowed || return 0
+	if [ -n "${OF_UPDATE_PING:-}" ]; then "$PING" "$1"; return 0; fi
+	systemd-run --quiet --no-block --collect --unit="sprite-ping-$1-$$" -p DynamicUser=yes -p InaccessiblePaths=-/boot \
+		-p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p NoNewPrivileges=yes "$PING" "$1" 2>/dev/null
+	return 0
+}
 judge_damage() {
-	local ST="$VERIFYDIR/status" WHY="" DETAIL="" N CRIT
-	N=$(sed -n 's/^metadata_inodes=//p' "$ST" 2>/dev/null)
-	CRIT=$(sed -n 's/^critical=//p' "$ST" 2>/dev/null)
-	if [[ "$N" =~ ^[0-9]+$ ]] && (( N > 0 )) && grep -qx "metadata=damaged" "$ST" 2>/dev/null; then
-		WHY=records; DETAIL=$(sed -n 's/^metadata_detail=//p' "$ST")
-	elif [ -n "$CRIT" ] && [ "${1:-}" = repaired ]; then
-		WHY=files; DETAIL=$CRIT
+	local ST="$VERIFYDIR/status" WHY="" DETAIL="" N C U CRIT P BAD=()
+	if (( ! CHECK_KEPT )); then
+		(( VRC & 2 )) || return 0   # nothing known: nothing changed
+		WHY=records; DETAIL="damaged, and the check's results couldn't be kept"
+	else
+		N=$(sed -n 's/^metadata_inodes=//p' "$ST"); [[ "$N" =~ ^[0-9]+$ ]] || N=0
+		C=$(sed -n 's/^metadata_critical=//p' "$ST"); [[ "$C" =~ ^[0-9]+$ ]] || C=0
+		U=$(sed -n 's/^metadata_unknown=//p' "$ST"); [[ "$U" =~ ^[0-9]+$ ]] || U=0
+		CRIT=$(sed -n 's/^critical=//p' "$ST")
+		if grep -qx "metadata=damaged" "$ST"; then
+			DETAIL=$(sed -n 's/^metadata_detail=//p' "$ST")
+			if (( C > 0 || U > 0 )); then
+				WHY=records
+			elif (( N > 0 )) && [ "$DETAIL" = "$(cat "$VERIFYDIR/fsck-restart" 2>/dev/null)" ]; then
+				WHY=records; DETAIL="$DETAIL (still there after a full check)"
+			fi
+		fi
+		if [ -z "$WHY" ] && [ -n "$CRIT" ]; then
+			if [ "${1:-}" = repaired ]; then
+				for P in ${REPAIRED_BAD[@]+"${REPAIRED_BAD[@]}"}; do
+					[[ " $CRIT " == *" $P "* ]] && BAD+=("$P")
+				done
+				(( ${#BAD[@]} )) && { WHY=files; DETAIL="${BAD[*]}"; }
+			elif (( NEED_FSCK )); then
+				WHY=files; DETAIL="$CRIT (with the records damaged)"
+			fi
+		fi
 	fi
 	if [ -n "$WHY" ]; then
 		RECOVER=1
 		NEED_FSCK=0
 		log "damage on the internal memory the system can't come back from ($WHY: $DETAIL): no restart; the owner is asked to reinstall it"
-		[ -e "$RECOVERY" ] && [ "$(sed -n 's/^why=//p' "$RECOVERY")" = "$WHY" ] && return 0
-		printf 'why=%s\ndetail=%s\nsince=%s\n' "$WHY" "$DETAIL" "$(date +%s)" > "$RECOVERY.new" && mv -f "$RECOVERY.new" "$RECOVERY"
+		[ "$(sed -n 's/^why=//p' "$RECOVERY" "$RECOVERY_RUN" 2>/dev/null | head -n 1)" = "$WHY" ] && return 0
+		P=$(printf 'why=%s\ndetail=%s\nsince=%s\n' "$WHY" "$DETAIL" "$(date +%s)")
+		if ! { printf '%s\n' "$P" > "$RECOVERY.new" && mv -f "$RECOVERY.new" "$RECOVERY"; } 2>/dev/null; then
+			mkdir -p "${RECOVERY_RUN%/*}" && printf '%s\n' "$P" > "$RECOVERY_RUN"
+		fi
 		sync
-	elif [ -e "$RECOVERY" ] && grep -qx "metadata=ok" "$ST" 2>/dev/null && grep -qx "bad_packages=" "$ST" 2>/dev/null; then
-		log "nothing damaged on the internal memory now: the request to reinstall is taken back"
-		rm -f "$RECOVERY"
+		# (once, as the request's made: the hourly messages carry it from then on)
+		ping_event recover
+	elif { [ -e "$RECOVERY" ] || [ -e "$RECOVERY_RUN" ]; } && grep -qx "metadata=\(ok\|damaged\)" "$ST" \
+		&& (( N == 0 && U == 0 )) && [ -z "$CRIT" ]; then
+		log "nothing damaged past mending on the internal memory now: the request to reinstall is taken back"
+		rm -f "$RECOVERY" "$RECOVERY_RUN"
 	fi
 }
-
-# The end of an automatic run, however it went (the EXIT trap): the system checked, after the
-# update (whose writing is the likeliest to set the internal memory off), anything damaged put
-# right, unless an alarm is due (installing again can restart the interface), then the night's
-# restart.
 run_end() {
 	if [ "$REASON" != now ]; then
 		set_state preparing
@@ -502,6 +555,10 @@ run_end() {
 	fi
 	set_state idle
 	(( RECOVER )) && return 0   # never a restart it mightn't come back from
+	if (( CHECK_KEPT )) && [ -n "$(sed -n 's/^critical=//p' "$VERIFYDIR/status")" ]; then
+		log "a package the system needs to start is still damaged: no restart until it's mended"
+		return 0
+	fi
 	[ "$REASON" = night ] && night_restart
 }
 
@@ -562,9 +619,11 @@ run)
 		exit 0
 	fi
 	# To be reinstalled (recovery, above): nothing more is written to it, only checked again, at
-	# night and at a catch-up (judge_damage takes the request back if nothing's damaged now).
-	if [ "$REASON" != now ] && [ -e "$RECOVERY" ]; then
+	# night and at a catch-up (judge_damage takes the request back if nothing's damaged past
+	# mending now; the next run is an ordinary one). Asked for now, nothing at all.
+	if [ -e "$RECOVERY" ] || [ -e "$RECOVERY_RUN" ]; then
 		log "this OpenFrame is to be reinstalled (damage on its internal memory): no update"
+		[ "$REASON" = now ] && exit 0
 		exec 9>"$LOCK"
 		flock -n 9 || exit 0
 		check_system
@@ -761,6 +820,8 @@ status)
 		echo "partial=$PART"
 		CURRENT=${SNOW:-$CURRENT}
 		[ -n "$CURRENT" ] && echo "now=$CURRENT"   # the one going in now
+	elif [ -n "$SNOW" ]; then
+		echo "now=$SNOW"   # (with no list: the apps restore puts back, kind=restore)
 	fi
 	;;
 news)
