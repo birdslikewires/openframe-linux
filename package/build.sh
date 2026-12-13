@@ -128,6 +128,8 @@ if [ -d "${overlay_dir}usr/share/initramfs-tools" ]; then
   find "${PKG}/usr/share/initramfs-tools" -type d -exec chmod 755 {} +
   find "${PKG}/usr/share/initramfs-tools" -type f -exec chmod 644 {} +
   chmod 755 "${PKG}/usr/share/initramfs-tools/hooks/"*
+  # (the initrd's own scripts too: mkinitramfs runs only those that are executable)
+  find "${PKG}/usr/share/initramfs-tools/scripts" -type f -exec chmod 755 {} +
   install -m 644 package/triggers "${PKG}/DEBIAN/triggers"
 fi
 

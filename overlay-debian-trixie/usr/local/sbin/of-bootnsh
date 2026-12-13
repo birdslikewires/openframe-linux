@@ -372,15 +372,22 @@ failed_lines() {
 	local N
 	printf 'goto ofend\n:offailed\necho -off\n'
 	for N in 1 2 3 4 5; do printf 'mv ofstart3 ofagain%d\n' $N; done
+	# The message comes from the kernel's initrd (openframe-failed, in its init-premount),
+	# started with openframe.failed: the shell's own text doesn't reach the panel behind our
+	# firmware's bird, nor on original firmware's, before Linux's display driver. $1, if
+	# given, are the lines that start it. The shell's text below is for a start without them
+	# (GRUB's), or one whose kernel couldn't be started.
+	[ -n "${1:-}" ] && printf '%s\n' "$1"
 	printf 'cls\n'
 	printf 'echo "%s"\n' \
 		"" \
 		"  The OpenFrame couldn't start, and needs reinstalling." \
 		"" \
-		"  Please visit birdslikewires.net/openframe-failure on a computer or phone," \
-		"  and we'll show you how." \
+		"  Please visit this page on a computer or phone, and we'll show you how." \
 		"" \
-		"  To try again, switch off and on again."
+		"      birdslikewires.net/openframe-failure" \
+		"" \
+		"  To try again anyway, switch off and on again."
 	printf ':ofend\n'
 }
 
@@ -752,6 +759,22 @@ if [[ "$MODE" == "stub" ]]; then
 		fi
 	}
 
+	# The start after three that never came up (failed_lines): the kernel with its initrd, and
+	# openframe.failed, to say so; no splash, nor a screen that blanks. Only with an initrd
+	# here to start it with.
+	failed_kernel() {
+		local A
+		[[ "$INITRD" != "" ]] && [ -s "$BOOTDIR/$INITRD" ] || return 0
+		A=$(sed -E 's/(^|[[:space:]])splash([[:space:]]|$)/\1\2/; s/[[:space:]]+/ /g; s/ $//' <<< "$ARGS")
+		grep -q -E '(^|[[:space:]])initrd=' <<< "$A" || A="$A initrd=\\${INITRD//\//\\}"
+		A="$A openframe.failed consoleblank=0"
+		if [ $MMCFIX -eq 1 ]; then
+			printf 'BlwMmcFix.efi\nif %%lasterror%% == 0 then\n  %s %s\nendif' "${KERNELEFI%.efi}" "$A"
+		else
+			printf '%s %s' "${KERNELEFI%.efi}" "$A"
+		fi
+	}
+
 	{
 		switch_lines "$MARKER"
 		mac_lines
@@ -764,7 +787,7 @@ if [[ "$MODE" == "stub" ]]; then
 		else
 			kernel_lines ""
 		fi
-		failed_lines
+		failed_lines "$(failed_kernel)"
 	} > "$NEWNSH"
 
 else

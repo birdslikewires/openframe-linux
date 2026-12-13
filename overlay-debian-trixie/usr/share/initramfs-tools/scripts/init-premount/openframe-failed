@@ -1,0 +1,77 @@
+#!/bin/sh
+# OpenFrame: the message for a system that can't start. boot.nsh counts starts that never
+# come up (of-bootnsh), and after three in a row starts the kernel once more, with this
+# initrd and openframe.failed, rather than the system: this then says the OpenFrame needs
+# reinstalling, and where to find out how, and waits for good, never mounting the system
+# (whose damage, on the internal memory, is the likely reason). Switching off and on tries
+# the system once more.
+# The firmware's shell can't say it: its text doesn't reach the panel behind our
+# firmware's bird, and on original firmware the panel isn't driven properly until Linux's
+# display driver (gma500_gfx, in this initrd) takes it, at the panel's own refresh rate. So
+# nothing's written until that driver has the screen, and the text goes on its console.
+# Uses only the initrd's shell, cat and sleep.
+
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in
+	prereqs) prereqs; exit 0 ;;
+esac
+
+case " $(cat /proc/cmdline) " in
+	*" openframe.failed "*) ;;
+	*) exit 0 ;;
+esac
+
+# Nothing from the kernel over the message
+echo 1 > /proc/sys/kernel/printk 2>/dev/null
+
+# Waits (up to 20 s) for the display driver's framebuffer to replace the firmware's
+N=0
+while [ $N -lt 20 ]; do
+	case "$(cat /sys/class/graphics/fb0/name 2>/dev/null)" in
+		*drmfb*) break ;;
+	esac
+	sleep 1
+	N=$((N + 1))
+done
+T=/dev/tty1
+[ -c "$T" ] || T=/dev/console
+E=$(printf '\033')
+
+# A dot first: the kernel's placeholder console only hands over to the framebuffer at real
+# text (it ignores a clear, which is all spaces), and does so in the background. Drawn
+# before then, the page lands on the placeholder's 80x25, and is cut short and wrapped as
+# that becomes the panel's 100x30 (as OpenFrame Flash does it, its console_ready). The
+# clear below wipes the dot.
+printf '.' > "$T" 2>/dev/null
+N=0
+while [ $N -lt 5 ]; do
+	for V in /sys/class/vtconsole/vtcon*; do
+		case "$(cat "$V/name" 2>/dev/null)" in
+			*"frame buffer"*) [ "$(cat "$V/bind" 2>/dev/null)" = 1 ] && N=5 ;;
+		esac
+	done
+	[ $N -lt 5 ] && sleep 1
+	N=$((N + 1))
+done
+RST="$E[0m"; WHT="$E[1;37m"; YEL="$E[1;33m"; LNK="$E[1;36m"; BAND="$E[41m"
+BLANK=$(printf '%100s' '')
+at() { printf '%s[%d;%dH%s%s%s' "$E" "$1" "$2" "$3" "$4" "$RST"; }
+
+{
+	# No cursor, a clear screen, and the band across the top as OpenFrame Flash draws it: two
+	# rows, the name on the left of the second, then two blank rows before the text
+	L="  OpenFrame"
+	printf '%s[?25l%s[0m%s[2J' "$E" "$E" "$E"
+	at 1 1 "$BAND" "$BLANK"
+	at 2 1 "$BAND$WHT" "$(printf '%-100s' "$L")"
+	at 5 4 "$WHT" "The OpenFrame couldn't start, and needs reinstalling."
+	at 7 4 "$WHT" "Please visit this page on a computer or phone, and we'll show you how."
+	at 9 8 "$LNK" "birdslikewires.net/openframe-failure"
+	at 11 4 "$YEL" "To try again anyway, switch off and on again."
+} > "$T" 2>/dev/null
+
+# Waits here for good: the system is never started
+while :; do
+	sleep 3600
+done
