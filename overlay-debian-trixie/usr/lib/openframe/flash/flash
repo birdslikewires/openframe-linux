@@ -692,7 +692,7 @@ mount_backup() {
 	[ -n "$P" ] || return 1
 	findmnt -n "$BACKUPMNT" >/dev/null 2>&1 && return 0
 	mkdir -p "$BACKUPMNT"
-	mount -o noatime "$P" "$BACKUPMNT"
+	mount -o noatime,errors=continue "$P" "$BACKUPMNT"
 }
 
 # Bytes free in the filesystem holding directory $1.
@@ -1600,7 +1600,8 @@ restore_to_mmc() {
 	# the stick (the photos with it), and the install still finishes
 	P2=$(lsblk -l -n -p -o NAME "$MMC" | sed -n 3p)
 	mkdir -p "$M"
-	if [ ! -b "$P2" ] || ! mount -t ext4 -o rw,noatime "$P2" "$M"; then
+	# (errors=continue: the image's own setting, panic, is for the system once it runs from there)
+	if [ ! -b "$P2" ] || ! mount -t ext4 -o rw,noatime,errors=continue "$P2" "$M"; then
 		log "restore: the new system's root wouldn't mount: the photos and settings stay on the stick"
 		kv_set "$UDIR/info.txt" restored "no: the new system's root wouldn't mount"
 		return 0
@@ -1621,7 +1622,7 @@ restore_to_mmc() {
 		else
 			log "restore: growpart failed"
 		fi
-		mount -t ext4 -o rw,noatime "$P2" "$M" || {
+		mount -t ext4 -o rw,noatime,errors=continue "$P2" "$M" || {
 			log "restore: the new system's root wouldn't mount after growing: the photos and settings stay on the stick"
 			kv_set "$UDIR/info.txt" restored "no: the new system's root wouldn't mount"
 			return 0; }

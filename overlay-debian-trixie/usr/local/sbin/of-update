@@ -398,8 +398,8 @@ check_system() {
 		[[ "$C" =~ ^[0-9]+$ ]] && (( C >= T0 )) && VRES="$VERIFYRUN"
 	fi
 	if [[ "$C" =~ ^[0-9]+$ ]] && (( C >= T0 )); then CHECK_KEPT=1; else log "the system check's results couldn't be kept"; fi
-	# The root read-only (the kernel found damage, errors=remount-ro): only a restart, with its full
-	# check, puts it right and makes it writable again
+	# The root read-only (the kernel found damage, on a root that isn't errors=panic yet): only a
+	# restart, with its full check, puts it right and makes it writable again
 	if (( CHECK_KEPT )) && grep -qx "root=readonly" "$VRES/status"; then
 		log "the root is read-only: the kernel found damage on the internal memory"
 		ROOT_RO=1
@@ -592,8 +592,8 @@ night_restart() {
 	if (( NEED_FSCK )); then
 		# What verify found, so the next run knows whether the full check put it right. The boot-time
 		# check goes through the whole root at every start when its maximum mount count is 1
-		# (openframe-scripts); if it isn't, the root's marked as having errors, so it does. (The kernel
-		# makes the root read-only as it's marked, errors=remount-ro: the restart follows straight away.)
+		# (openframe-scripts); if it isn't, the root's marked as having errors, so it does. (With
+		# errors=panic the kernel restarts the OpenFrame as it's marked, 20 s later, after the sync.)
 		log "restarting for a full check of the root filesystem"
 		local DEV
 		sed -n 's/^metadata_detail=//p' "$VRES/status" 2>/dev/null > "$VERIFYDIR/fsck-restart.new" 2>/dev/null &&

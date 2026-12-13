@@ -131,9 +131,12 @@ case "$1" in
 		# itself, with no error, while the kernel goes on using its good copies in memory; at the
 		# next start the bad copies are read, and the system may not start at all. A full check
 		# finds and repairs them first. It takes about two seconds on an OpenFrame 1. And an error
-		# the kernel finds makes the root read-only, from the moment it's mounted (fstab's
-		# errors=remount-ro only takes over once it's mounted again, writable). Images are made so
-		# (of-imgcreate.sh); this sets them on systems made before.
+		# the kernel finds restarts the OpenFrame (panic, with the kernel's panic=20), from the
+		# moment the root's mounted, as fstab's errors= only takes over once it's mounted again,
+		# writable. The start-up check then repairs it. (Read-only, from Linux 6.6, nothing more
+		# could be read or started from the root: the unit sat frozen till switched off and on.)
+		# Images are made so (of-imgcreate.sh); this sets them on systems made before, fstab and
+		# the running root included.
 		if ! in_chroot; then
 			case "$(findmnt -n -o FSTYPE / 2>/dev/null)" in
 				ext2|ext3|ext4)
@@ -142,8 +145,16 @@ case "$1" in
 					if [ "$(printf '%s\n' "$SB" | sed -n 's/^Maximum mount count: *//p')" != 1 ]; then
 						tune2fs -c 1 "$ROOTDEV" >/dev/null 2>&1 || true
 					fi
-					if [ -n "$SB" ] && [ "$(printf '%s\n' "$SB" | sed -n 's/^Errors behavior: *//p')" != "Remount read-only" ]; then
-						tune2fs -e remount-ro "$ROOTDEV" >/dev/null 2>&1 || true
+					if [ -n "$SB" ] && [ "$(printf '%s\n' "$SB" | sed -n 's/^Errors behavior: *//p')" != "Panic" ]; then
+						tune2fs -e panic "$ROOTDEV" >/dev/null 2>&1 || true
+					fi
+					if [ -f /etc/fstab ] && awk '$2 == "/" && $1 !~ /^#/ && $4 ~ /(^|,)errors=remount-ro(,|$)/ { f = 1 } END { exit !f }' /etc/fstab; then
+						sed -E '/^[^#[:space:]]+[[:space:]]+\/[[:space:]]/ s/(^|[[:space:],])errors=remount-ro([,[:space:]]|$)/\1errors=panic\2/' /etc/fstab > /etc/fstab.new &&
+							sync /etc/fstab.new && mv -f /etc/fstab.new /etc/fstab || rm -f /etc/fstab.new
+					fi
+					# (the running root: ext4 names errors= only when it isn't the filesystem's own, now panic)
+					if findmnt -n -o OPTIONS / 2>/dev/null | grep -q 'errors=remount-ro'; then
+						mount -o remount,errors=panic / >/dev/null 2>&1 || true
 					fi ;;
 			esac
 		fi

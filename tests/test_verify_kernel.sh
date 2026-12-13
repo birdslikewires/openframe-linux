@@ -1,9 +1,10 @@
 #!/bin/bash
 # test_verify_kernel.sh: the system check (overlay-debian-trixie/usr/lib/openframe/verify) against
 # the kernel itself, on a root with an inode damaged on the "card" that the kernel hasn't loaded:
-# a copy of this container's system on an ext4 loop device, mounted as an OpenFrame's root is
-# (errors=remount-ro), with one inode's bytes changed underneath it. Looking that file up would
-# load the inode, fail its checksum and make the whole root read-only till a restart, and the
+# a copy of this container's system on an ext4 loop device, mounted errors=remount-ro (an
+# OpenFrame's root is errors=panic, which would take the test's machine down), with one inode's
+# bytes changed underneath it. Looking that file up would load the inode, fail its checksum and
+# make the whole root read-only (on an OpenFrame, restart it), and the
 # check couldn't keep its results. So the check must find it from the card, never look it up,
 # leave the root writable, and keep what it found. (After such an error, from Linux 6.6, nothing
 # more can be read or started from the root at all, not even what's in memory: that's shown too.)

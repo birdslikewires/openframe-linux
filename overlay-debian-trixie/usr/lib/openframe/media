@@ -63,7 +63,7 @@ stock_part() {
 stock_show() {
 	local p="$1" n
 	mkdir -p "$STOCKMNT"
-	mountpoint -q "$STOCKMNT" || mount -o noatime "$p" "$STOCKMNT" || return 1
+	mountpoint -q "$STOCKMNT" || mount -o noatime,errors=continue "$p" "$STOCKMNT" || return 1
 	mkdir -p "$STOCKMNT/media"
 	if [ "$(kv "$MARK" pictures)" != moved ]; then
 		n=$(pictures_in "$STOCKMNT/media") && sync && kv_set "$MARK" pictures moved && say "put $n of the stock system's pictures in photos, for Photos."

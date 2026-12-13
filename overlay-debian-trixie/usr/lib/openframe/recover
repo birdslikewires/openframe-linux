@@ -353,7 +353,7 @@ read_back() {
 	local OK=0
 	umount "$1" || return 1
 	same_stick || return 1
-	mount -t "$5" -o ro "$4" "$1" || return 1
+	mount -t "$5" -o ro,errors=continue "$4" "$1" || return 1
 	( cd "$1/$2" && md5sum -c --quiet "$3" >/dev/null 2>&1 ) || OK=1
 	umount "$1"
 	return $OK
@@ -377,13 +377,15 @@ prepare_stick() {
 
 	# The system first: the owner's things on it, grown to hold them if it must
 	same_stick || { say "the stick's been taken out"; return 2; }
-	mount -t ext4 -o rw,noatime "$P2" "$W/root" || { say "the stick's system wouldn't mount"; return 2; }
+	# (errors=continue: the image's own setting, panic, is for a system running from it, never
+	# for a stick that may be failing under us)
+	mount -t ext4 -o rw,noatime,errors=continue "$P2" "$W/root" || { say "the stick's system wouldn't mount"; return 2; }
 	N=$(owner_kib)
 	ROOM=$(( $(df -k --output=avail "$W/root" | tail -1) - 65536 ))
 	if (( N > ROOM )); then
 		umount "$W/root" || return 2
 		grow_root $(( (N - ROOM) * 1024 + 128 * 1048576 )) || return 2
-		mount -t ext4 -o rw,noatime "$P2" "$W/root" || { say "the stick's system wouldn't mount after growing"; return 2; }
+		mount -t ext4 -o rw,noatime,errors=continue "$P2" "$W/root" || { say "the stick's system wouldn't mount after growing"; return 2; }
 	fi
 	# An image whose OpenFrame Flash is older than ours gets ours, which can put the owner's things
 	# back (making room for them), and leave the firmware as it is
@@ -430,7 +432,7 @@ prepare_stick() {
 
 	# Then OF-BOOT: this unit's settings, and flash.txt
 	same_stick || { say "the stick's been taken out"; return 2; }
-	mount -t vfat -o rw "$P1" "$W/boot" || { say "the stick's OF-BOOT wouldn't mount"; return 2; }
+	mount -t vfat -o rw,errors=continue "$P1" "$W/boot" || { say "the stick's OF-BOOT wouldn't mount"; return 2; }
 	mkdir -p "$W/boot/settings"
 	for F in /boot/settings/*; do
 		[ -f "$F" ] || continue

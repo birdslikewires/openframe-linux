@@ -90,8 +90,8 @@ jobs:
         run: bash tests/test_verify.sh
 
       # The system check against the kernel itself: a root on an ext4 loop device (privileged
-      # container), mounted errors=remount-ro, with one inode damaged underneath the kernel. The
-      # check must find it from the card without looking it up, so the root stays writable.
+      # container), mounted errors=remount-ro (not panic, as an OpenFrame's is), with one inode
+      # damaged underneath the kernel. The check must find it from the card without looking it up.
       - name: Test the system check against the kernel
         run: bash tests/test_verify_kernel.sh
 

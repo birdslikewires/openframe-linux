@@ -257,17 +257,17 @@ filesystems_create() {
 	ext2)
 		echo "ext2 configuration."
 		MKFS="mkfs.ext2"
-		TUNEFS="tune2fs -i 0 -c 1 -e remount-ro $ROOTLOOP"
+		TUNEFS="tune2fs -i 0 -c 1 -e panic $ROOTLOOP"
 		FSCK="e2fsck -f -n $ROOTLOOP"
 		;;
 	ext4)
 		# With a journal, a power cut costs a moment's replay at the next mount instead of
 		# a full check. 32 MB is plenty for this workload.
 		echo "ext4 configuration."
-		# Checked in full at every start (a maximum mount count of 1), and read-only on errors from
-		# the moment it's mounted: see openframe-scripts' postinst.
+		# Checked in full at every start (a maximum mount count of 1), and restarting on errors
+		# from the moment it's mounted (panic): see openframe-scripts' postinst.
 		MKFS="mkfs.ext4 -J size=32"
-		TUNEFS="tune2fs -i 0 -c 1 -e remount-ro $ROOTLOOP"
+		TUNEFS="tune2fs -i 0 -c 1 -e panic $ROOTLOOP"
 		FSCK="e2fsck -f -n $ROOTLOOP"
 		;;
 	esac
@@ -429,9 +429,13 @@ esac
 # them is written (lazytime), so writing a file doesn't also write its inode each time: fewer
 # writes to the same few blocks of the internal memory. A power cut can cost those times,
 # never a file's contents. Not for the build's own mount, whose image is unmounted at the end.
+# And an error the kernel finds restarts the OpenFrame (errors=panic, with the kernel's panic=20),
+# whose start-up check then repairs it: read-only, from Linux 6.6, nothing more could be read or
+# started from the root, and the unit would sit frozen till switched off and on. Never for the
+# build's own mount, where a panic would take the build machine down.
 case $FS in
 ext2|ext4)
-	FSTABOPTS="$MOUNTOPTS,lazytime"
+	FSTABOPTS="${MOUNTOPTS/errors=remount-ro/errors=panic},lazytime"
 	;;
 *)
 	FSTABOPTS="$MOUNTOPTS"

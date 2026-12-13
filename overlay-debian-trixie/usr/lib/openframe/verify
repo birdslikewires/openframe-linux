@@ -40,7 +40,8 @@
 #
 # The metadata check runs first, and what it finds steers the rest. The kernel loads an inode it
 # hasn't in memory as a file is looked up, and one that fails its checksum is an error to it:
-# with errors=remount-ro the whole root is read-only from then on, till the system restarts. So
+# with errors=panic (the OpenFrame's root) the system restarts there and then, and with
+# errors=remount-ro, from Linux 6.6, nothing more can be read or started from the root. So
 # with damaged inodes, nothing is looked up through them: each path is followed through its
 # folders' listings (readdir, whose entries carry the inode's number without loading it), and one
 # that meets a damaged inode, or one in a group whose inodes couldn't be looked at, counts as
