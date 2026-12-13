@@ -410,9 +410,9 @@ panel_draw() {
 	OUT=$(band "$B_BLU" "$(kv "$BUNDLEINFO" name)")
 	OUT+=$(at $R_INTRO 4 "Installing a new system onto this OpenFrame's internal memory." "$C_WHT" 1)
 	if [ "$P_ID" = "fwupdate" ]; then
-		OUT+=$(at $((R_INTRO + 1)) 4 "${FW_AGAIN:-Writing the new firmware now.} Please don't power off!" "$C_YEL" 1)
+		OUT+=$(at $((R_INTRO + 1)) 4 "${FW_AGAIN:-Writing the new firmware now.} Please don't switch off!" "$C_YEL" 1)
 	else
-		OUT+=$(at $((R_INTRO + 1)) 4 "Please don't power off or remove the stick!" "$C_YEL" 1)
+		OUT+=$(at $((R_INTRO + 1)) 4 "Please don't switch off or remove the stick!" "$C_YEL" 1)
 	fi
 	for i in "${!STEPS[@]}"; do
 		R=$(step_row $i)
@@ -575,7 +575,7 @@ screen_stopped() {
 	message "$B_RED" "Stopped" "The install has stopped:" "" "$C_LRD$1" "" \
 		"$C_GRY$2" "" \
 		"${C_GRY}$(details_at)" "" \
-		"${C_YEL}You can power off now."
+		"${C_YEL}You can switch off now."
 }
 
 # Counts down $1 seconds on the panel's current line: "$2 in N seconds." ($2 e.g.
@@ -1081,11 +1081,11 @@ backup() {
 		screen "" "  Backing up this OpenFrame's firmware and internal memory." ""
 	elif [ -n "$MMC_SKIP" ]; then
 		screen "" "  Installing onto this OpenFrame's internal memory." "" \
-			"  Please don't power off or remove the stick!" "" \
+			"  Please don't switch off or remove the stick!" "" \
 			"  Backing up the firmware first (backup=no: not the internal memory)."
 	else
 		screen "" "  Installing onto this OpenFrame's internal memory." "" \
-			"  Please don't power off or remove the stick!" "" \
+			"  Please don't switch off or remove the stick!" "" \
 			"  Backing up the firmware and the internal memory first."
 	fi
 	[ -n "$SCREEN" ] || echo
@@ -1351,9 +1351,9 @@ fw_update() {
 				# red page, and no sound, for something we're putting right ourselves.
 				FW_AGAIN="Writing the firmware again (try $((TRY + 1)) of $FW_MAXTRIES)."
 				if [ -n "$SCREEN" ]; then
-					tty_out "$(at $((R_INTRO + 1)) 4 "$FW_AGAIN Please don't power off!" "$C_YEL" 1)"
+					tty_out "$(at $((R_INTRO + 1)) 4 "$FW_AGAIN Please don't switch off!" "$C_YEL" 1)"
 				else
-					echo; echo "The firmware didn't write correctly. $FW_AGAIN Please don't power off!"
+					echo; echo "The firmware didn't write correctly. $FW_AGAIN Please don't switch off!"
 				fi
 				if (( TRY < 3 )); then T=5; else T=60; fi
 				for (( ; T > 0; T-- )); do
@@ -1376,7 +1376,7 @@ FW_MAXTRIES=10
 fw_failed() {
 	# (Lines of their own, so none wraps on the panel.)
 	fail "The firmware couldn't be written correctly, after $FW_MAXTRIES tries. The chip may be failing." \
-		"On many OpenFrames the chip can be replaced. See birdslikewires.net/openframe-failure"$'\n\n'"The internal memory is untouched. Remove the stick and power off and on to start as usual."
+		"On many OpenFrames the chip can be replaced. See birdslikewires.net/openframe-failure"$'\n\n'"The internal memory is untouched. Remove the stick and switch off and on to start as usual."
 }
 
 # Step 3: the firmware. Current: on to the write. Not: updated there and then (above).
@@ -1475,7 +1475,7 @@ write_mmc() {
 	[[ "$SIZE" =~ ^[0-9]+$ ]] && (( SIZE > 0 && SIZE <= MMCSIZE )) ||
 		fail "The image on this stick is bigger than this OpenFrame's internal memory."
 	screen "" "  Installing onto this OpenFrame's internal memory." "" \
-		"  Please don't power off or remove the stick!" "" \
+		"  Please don't switch off or remove the stick!" "" \
 		"  Writing the new system."
 	[ -n "$SCREEN" ] || echo
 	[ "$(md5sum < "$BUNDLE" | cut -d' ' -f1)" = "$GZMD5" ] || fail "The image on this stick is damaged (its md5 doesn't match)."
@@ -1709,7 +1709,7 @@ run_unit() {
 		echo
 		echo "Done: the new system is installed on the internal memory."
 		echo "The backups are in ${UDIR}."
-		echo "Power off, then remove the stick."
+		echo "Switch off, then remove the stick."
 	fi
 }
 
