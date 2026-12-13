@@ -97,7 +97,7 @@ case_ "still locked after the restart"              4         stop yes
 case_ "didn't verify, then updated"                 2,0       carry-on
 # (said on the working panel, in its yellow line, with the wait counted down: no red page)
 if grep -q "Writing the firmware again (try 2 of 10). Please don't switch off!" "$T/tty" && grep -q "Trying again in 5 seconds" "$T/tty" &&
-   ! grep -q "Don't switch off" "$T/tty"; then echo "ok   the retry is said on the working panel, no red page"
+   ! grep -q $'\033\[41m' "$T/tty"; then echo "ok   the retry is said on the working panel, no red page"
 else echo "FAIL the retry isn't said on the working panel"; FAILS=$((FAILS + 1)); fi
 case_ "didn't verify, then 'nothing written' (1)"   2,1,0     carry-on
 case_ "didn't verify, then not recognised (3)"      2,3,0     carry-on
@@ -188,6 +188,13 @@ case2 "firmware=keep, not recognised: left"      3 keep  carry-on
 case2 "firmware=keep, check failed: left"        1 keep  carry-on
 grep -q "left as it is: firmware=keep" "$T/unit/info.txt" && echo "ok   info.txt says it was left as it is" ||
 	{ echo "FAIL info.txt doesn't say it was left as it is"; FAILS=$((FAILS + 1)); }
+# (a write begun before, its tries noted, is finished whatever flash.txt says)
+rm -rf "$T/unit" "$T/run"; mkdir -p "$T/unit"; : > "$T/tty"
+printf 'state=backed-up\nfirmware_retry=earlier, try 1 failed\n' > "$T/unit/info.txt"
+printf '#!/bin/bash\necho "of-firmware-update: checked"\nexit 5\n' > "$T/chk"; chmod +x "$T/chk"
+printf 'flash=yes\r\nfirmware=keep\r\n' > "$T/flash.txt"
+if timeout 60 bash "$T/run2.sh" "$T" 2>&1 | grep -q "WOULD UPDATE"; then echo "ok   firmware=keep, a write already begun: finished all the same"
+else echo "FAIL firmware=keep stopped a write already begun from being finished"; FAILS=$((FAILS + 1)); fi
 case2 "firmware=yes, needs updating"             5 yes   update
 
 [ $FAILS = 0 ] && echo "All passed." || echo "$FAILS failed."

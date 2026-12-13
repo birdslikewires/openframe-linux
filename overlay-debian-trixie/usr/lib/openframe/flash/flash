@@ -184,7 +184,7 @@ declare -A PH_LABEL=([checks]="Checking this OpenFrame" [fwbackup]="Backing up t
 	[mmcbackup]="Backing up the internal memory" [verify]="Checking the backup" [fw]="Checking the firmware"
 	[fwupdate]="Reading the firmware chip"
 	[erase]="Erasing the internal memory" [write]="Writing the new system" [check]="Checking the new system"
-	[settings]="Copying this stick's settings" [restore]="Putting back photos and settings")
+	[settings]="Copying this stick's settings" [restore]="Putting back your photos and settings")
 # Seconds each takes on the study unit, for the time to go (the current one goes by
 # how it's getting on). The firmware update's is set once its plan is known: nothing
 # for a unit whose firmware is current.
@@ -626,7 +626,9 @@ install_mode() {
 # else, or no backup= line, backs it up.
 # firmware=keep in flash.txt: the firmware's left as it is (see the notes at the top)
 fw_keep() {
-	[ "$(flash_setting firmware)" = keep ]
+	# (never once a write has begun: a part-written chip is finished, whatever flash.txt says)
+	[ "$(flash_setting firmware)" = keep ] && [ -z "$(kv "$UDIR/info.txt" firmware_retry 2>/dev/null)" ] &&
+		[ -z "$(kv "$UDIR/info.txt" firmware_updated 2>/dev/null)" ]
 }
 
 backup_mode() {
@@ -914,11 +916,14 @@ hold_page() {
 		return 0
 	fi
 	log "holding this page: the owner takes the stick out and switches off and on"
+	mkdir -p "$RUNDIR" && touch "$HOLD"
 	quiet_last_page
 	D=$(root_disk)
 	stick_release "$D"
 	exec 9<> <(:)
-	while :; do read -r -t 3600 -u 9 _ || :; done
+	# (systemd's status lines turned off again every few seconds: a reload as the boot goes on
+	# can turn them back on, and the page is up for as long as it takes)
+	while :; do kill -s RTMIN+21 1 2>/dev/null; read -r -t 5 -u 9 _ || :; done
 }
 
 # Switches off once the stick (OFF_D) is taken out: its file systems made read-only first (the
@@ -930,14 +935,17 @@ off_wait() {
 		log "test: would wait for the stick to come out, then switch off"
 		return 0
 	fi
+	mkdir -p "$RUNDIR" && touch "$HOLD"
 	stick_release "/dev/$OFF_D"
+	# (systemd's status lines turned off again each second, as in hold_page)
 	# shellcheck disable=SC2016
 	LC_ALL=C exec "$X/ld-linux.so.2" --library-path "$X" "$X/bash" --norc --noprofile -c '
 		D=$1 X=$2
 		exec 9<> <(:)
 		while [ -e "/sys/block/$D" ]; do
-			S=0; read -r S < "/sys/block/$D/size" 2>/dev/null
+			S=0; { read -r S < "/sys/block/$D/size"; } 2>/dev/null
 			[ "$S" = 0 ] && break
+			kill -s RTMIN+21 1 2>/dev/null
 			read -r -t 1 -u 9 _ || :
 		done
 		"$X/ld-linux.so.2" --library-path "$X" "$X/systemctl" poweroff --force --force
@@ -1357,7 +1365,7 @@ fw_update() {
 				fi
 				if (( TRY < 3 )); then T=5; else T=60; fi
 				for (( ; T > 0; T-- )); do
-					P_LABEL="Trying again in $T second$([ $T -gt 1 ] && echo s)"
+					P_LABEL="Trying again in $T second$([ $T -gt 1 ] && echo s)."
 					progress 0 1
 					progress_line "$P_LABEL"
 					sleep 1
@@ -1376,7 +1384,7 @@ FW_MAXTRIES=10
 fw_failed() {
 	# (Lines of their own, so none wraps on the panel.)
 	fail "The firmware couldn't be written correctly, after $FW_MAXTRIES tries. The chip may be failing." \
-		"On many OpenFrames the chip can be replaced. See birdslikewires.net/openframe-failure"$'\n\n'"The internal memory is untouched. Remove the stick and switch off and on to start as usual."
+		"On many OpenFrames the chip can be replaced. See birdslikewires.net/openframe-failure"$'\n\n'"The internal memory is untouched. Remove the stick, then switch off and on again to start as usual."
 }
 
 # Step 3: the firmware. Current: on to the write. Not: updated there and then (above).
@@ -1390,14 +1398,14 @@ firmware() {
 		log "firmware=keep: the firmware's left as it is (check exit $RC)"
 		kv_set "$UDIR/info.txt" firmware_after "$(cat /sys/class/dmi/id/bios_version 2>/dev/null) ($(cat /sys/class/dmi/id/bios_vendor 2>/dev/null), left as it is: firmware=keep)"
 		kv_set "$UDIR/info.txt" state firmware-ok
-		FW_DONE_ROW=$(at $(( $(step_row ${PH_STEP[fw]}) + 2 )) 10 "Nothing to write: the firmware stays as it is." "$C_GRY" 1)
+		FW_DONE_ROW=$(at $(( $(step_row ${PH_STEP[fw]}) + 2 )) 10 "The firmware stays as it is." "$C_GRY" 1)
 		return 0
 	fi
 	case $RC in
 		0)
 			kv_set "$UDIR/info.txt" firmware_after "$(cat /sys/class/dmi/id/bios_version 2>/dev/null) ($(cat /sys/class/dmi/id/bios_vendor 2>/dev/null))"
 			kv_set "$UDIR/info.txt" state firmware-ok
-			FW_DONE_ROW=$(at $(( $(step_row ${PH_STEP[fw]}) + 2 )) 10 "Nothing to write: the firmware is up to date." "$C_GRY" 1)
+			FW_DONE_ROW=$(at $(( $(step_row ${PH_STEP[fw]}) + 2 )) 10 "The firmware is up to date." "$C_GRY" 1)
 			return 0 ;;
 		5)
 			kv_set "$UDIR/info.txt" state backed-up
@@ -1541,8 +1549,8 @@ settings_to_mmc() {
 		cp "$F" "$M/settings/${F##*/}.new" && sync && mv -f "$M/settings/${F##*/}.new" "$M/settings/${F##*/}" && sync
 	done
 	sync
-	umount "$M" || { sleep 2; umount "$M"; } || fail "The new system's boot volume couldn't be put away." \
-		"The new system is installed with its settings. Leave the stick in to finish next time."
+	umount "$M" || { sleep 2; umount "$M"; } || fail "We couldn't finish tidying up." \
+		"The new system is installed, with your settings. Leave the stick in, then switch off and on again to finish."
 	kv_set "$UDIR/info.txt" settings "$(ls "$K" | paste -sd ' ' -)"
 }
 
@@ -1561,7 +1569,8 @@ login_to_mmc() {
 	local L=$1 M=$2 H OU OH K
 	[ -d "$L" ] || return 0
 	H=$(cat "$L/of.hash" 2>/dev/null)
-	if [[ "$H" == \$* ]] && grep -q '^of:' "$M/etc/shadow"; then
+	# (read from a damaged memory: only a hash as crypt makes them, nothing that could add fields)
+	if [[ "$H" =~ ^\$[./A-Za-z0-9\$=,+-]+$ ]] && grep -q '^of:' "$M/etc/shadow"; then
 		awk -F: -v OFS=: -v h="$H" '$1 == "of" { $2 = h } { print }' "$M/etc/shadow" > "$M/etc/shadow.new" &&
 			chmod --reference="$M/etc/shadow" "$M/etc/shadow.new" && chown --reference="$M/etc/shadow" "$M/etc/shadow.new" &&
 			mv -f "$M/etc/shadow.new" "$M/etc/shadow" || { rm -f "$M/etc/shadow.new"; log "restore: of's password couldn't be put back"; }
@@ -1575,6 +1584,8 @@ login_to_mmc() {
 	fi
 	for K in "$L"/ssh_host_*_key; do
 		[ -s "$K" ] && [ -s "$K.pub" ] || continue
+		# (a key that doesn't read as one stays out: the new system makes its own)
+		ssh-keygen -y -f "$K" >/dev/null 2>&1 || { log "restore: the host key ${K##*/} doesn't read as a key: left out"; continue; }
 		install -m 600 -o 0 -g 0 "$K" "$M/etc/ssh/${K##*/}" && install -m 644 -o 0 -g 0 "$K.pub" "$M/etc/ssh/${K##*/}.pub" ||
 			log "restore: the host key ${K##*/} couldn't be put back"
 	done
@@ -1597,6 +1608,25 @@ restore_to_mmc() {
 	# (the new root hasn't grown to fill the memory yet: its first start does that)
 	NEED=$(( $(stat -c %s "$R/restore.tar" 2>/dev/null || echo 0) + 32 * 1048576 ))
 	ROOM=$(df -B1 --output=avail "$M" | tail -1)
+	# More than the new root has room for yet (a big collection of photos from the original
+	# system): the root grown to fill the internal memory now, as its first start would
+	if [ -f "$R/restore.tar" ] && (( ROOM < NEED )); then
+		log "restore: $NEED bytes to put back, $ROOM free: growing the new system's root first"
+		umount "$M"
+		if growpart "$MMC" 2 >/dev/null 2>&1; then
+			blockdev --rereadpt "$MMC" 2>/dev/null || partx -u "$MMC" 2>/dev/null
+			udevadm settle 2>/dev/null
+			e2fsck -f -y "$P2" >/dev/null 2>&1
+			resize2fs "$P2" >/dev/null 2>&1 || log "restore: resize2fs failed"
+		else
+			log "restore: growpart failed"
+		fi
+		mount -t ext4 -o rw,noatime "$P2" "$M" || {
+			log "restore: the new system's root wouldn't mount after growing: the photos and settings stay on the stick"
+			kv_set "$UDIR/info.txt" restored "no: the new system's root wouldn't mount"
+			return 0; }
+		ROOM=$(df -B1 --output=avail "$M" | tail -1)
+	fi
 	if [ -f "$R/restore.tar" ] && (( ROOM < NEED )); then
 		log "restore: no room for this unit's things ($NEED bytes, $ROOM free): they stay on the stick"
 		umount "$M"
@@ -1617,14 +1647,16 @@ restore_to_mmc() {
 	fi
 	U=$(awk -F: '$1 == "sprite" { print $3 ":" $4 }' "$M/etc/passwd")
 	[ -d "$M/var/lib/sprite" ] && [ -n "$U" ] && chown -R "$U" "$M/var/lib/sprite"
+	# (systemd won't start a DynamicUser service whose /var/lib/private is open to others)
+	[ -d "$M/var/lib/private" ] && chown 0:0 "$M/var/lib/private" && chmod 700 "$M/var/lib/private"
 	login_to_mmc "$R/login" "$M"
 	if [ -s "$R/apps.list" ]; then
 		mkdir -p "$M/var/lib/openframe-restore"
 		cp "$R/apps.list" "$M/var/lib/openframe-restore/apps.list"
 	fi
 	sync
-	umount "$M" || { sleep 2; umount "$M"; } || fail "The new system's root couldn't be put away." \
-		"The new system is installed with this unit's photos and settings. Leave the stick in to finish next time."
+	umount "$M" || { sleep 2; umount "$M"; } || fail "We couldn't finish tidying up." \
+		"The new system is installed, with your photos and settings. Leave the stick in, then switch off and on again to finish."
 	kv_set "$UDIR/info.txt" restored "$(cat "$R/info.txt" 2>/dev/null | paste -sd ' ' -)"
 	rm -rf "$R"
 	sync
@@ -1709,7 +1741,7 @@ run_unit() {
 		echo
 		echo "Done: the new system is installed on the internal memory."
 		echo "The backups are in ${UDIR}."
-		echo "Switch off, then remove the stick."
+		echo "Power off (sudo poweroff), then remove the stick."
 	fi
 }
 
@@ -1719,6 +1751,13 @@ already() {
 	local D
 	D=$(unit_dir "$CID" done)
 	if [ "$MODE" = "boot" ]; then
+		# The owner's things not put back last time (the internal memory failing as they went
+		# on): tried once more each time the unit starts from the stick, and kept on it till then
+		if [ -d "$STATEDIR/restore/$CID" ]; then
+			UDIR=$D
+			log "the owner's things weren't put back last time: trying again"
+			restore_to_mmc
+		fi
 		# A stick in use as a system (no OF-BACKUP) is this unit's system too: it starts.
 		if [ "$BACKUPDIR" != "$BACKUPMNT" ]; then
 			screen_already "${D##*/}"
