@@ -1384,7 +1384,7 @@ FW_MAXTRIES=10
 fw_failed() {
 	# (Lines of their own, so none wraps on the panel.)
 	fail "The firmware couldn't be written correctly, after $FW_MAXTRIES tries. The chip may be failing." \
-		"On many OpenFrames the chip can be replaced. See birdslikewires.net/openframe-failure"$'\n\n'"The internal memory is untouched. Remove the stick, then switch off and on again to start as usual."
+		"On many OpenFrames the chip can be replaced. See birdslikewires.net/openframe-help"$'\n\n'"The internal memory is untouched. Remove the stick, then switch off and on again to start as usual."
 }
 
 # Step 3: the firmware. Current: on to the write. Not: updated there and then (above).

@@ -67,7 +67,7 @@ at() { printf '%s[%d;%dH%s%s%s' "$E" "$1" "$2" "$3" "$4" "$RST"; }
 	at 2 1 "$BAND$WHT" "$(printf '%-100s' "$L")"
 	at 5 4 "$WHT" "The OpenFrame couldn't start, and needs reinstalling."
 	at 7 4 "$WHT" "Please visit this page on a computer or phone, and we'll show you how."
-	at 9 8 "$LNK" "birdslikewires.net/openframe-failure"
+	at 9 8 "$LNK" "birdslikewires.net/openframe-help"
 } > "$T" 2>/dev/null
 
 # Waits here for good: the system is never started

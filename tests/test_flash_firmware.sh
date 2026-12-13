@@ -107,7 +107,7 @@ case_ "never verifies: stops after ten tries"        2         stop
 
 # Ten tries that didn't verify: the unit's state says so, the panel says the chip may be
 # failing and where to look, and the next start with the stick in stops there again.
-if grep -q "^state=firmware-failed" "$T/unit/info.txt" && grep -q "openframe-failure" "$T/tty" &&
+if grep -q "^state=firmware-failed" "$T/unit/info.txt" && grep -q "openframe-help" "$T/tty" &&
    grep -q "may be failing" "$T/tty" && [ "$(cat "$T/runs")" = 10 ]; then
 	echo "ok   ten tries: state firmware-failed, the failure screen"
 else

@@ -385,7 +385,7 @@ failed_lines() {
 		"" \
 		"  Please visit this page on a computer or phone, and we'll show you how." \
 		"" \
-		"      birdslikewires.net/openframe-failure"
+		"      birdslikewires.net/openframe-help"
 	printf ':ofend\n'
 }
 
