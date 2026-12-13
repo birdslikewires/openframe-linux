@@ -366,6 +366,9 @@ alarm_soon() {
 # with "fix", Python's packages are installed again and it's run once more.
 VERIFY="${OF_UPDATE_VERIFY:-/usr/lib/openframe/verify}"
 VERIFYDIR="${OF_UPDATE_VERIFYDIR:-/var/lib/openframe-verify}"
+VERIFYRUN="${OF_UPDATE_RUNDIR:-/run/openframe-verify}"   # (where its results go when the root can't take them)
+VRES="$VERIFYDIR"    # where this check's results are: VERIFYDIR, or VERIFYRUN
+ROOT_RO=0            # the root was read-only as the check ended (the kernel found damage)
 EXT4SYS="${OF_UPDATE_EXT4SYS:-/sys/fs/ext4}"
 MAXREPAIR=10
 NEED_FSCK=0
@@ -387,18 +390,31 @@ check_system() {
 		(( rc > 7 )) && { log "the system check still couldn't run (exit $rc)"; return 0; }
 	fi
 	VRC=$rc
+	VRES="$VERIFYDIR"
 	C=$(sed -n 's/^checked=//p' "$VERIFYDIR/status" 2>/dev/null)
+	if ! [[ "$C" =~ ^[0-9]+$ ]] || (( C < T0 )); then
+		# (kept in /run, if the root couldn't take them)
+		C=$(sed -n 's/^checked=//p' "$VERIFYRUN/status" 2>/dev/null)
+		[[ "$C" =~ ^[0-9]+$ ]] && (( C >= T0 )) && VRES="$VERIFYRUN"
+	fi
 	if [[ "$C" =~ ^[0-9]+$ ]] && (( C >= T0 )); then CHECK_KEPT=1; else log "the system check's results couldn't be kept"; fi
+	# The root read-only (the kernel found damage, errors=remount-ro): only a restart, with its full
+	# check, puts it right and makes it writable again
+	if (( CHECK_KEPT )) && grep -qx "root=readonly" "$VRES/status"; then
+		log "the root is read-only: the kernel found damage on the internal memory"
+		ROOT_RO=1
+		NEED_FSCK=1
+	fi
 	(( rc & 4 )) && log "the system check couldn't look at everything"
 	if (( rc & 2 )); then
-		(( CHECK_KEPT )) && DETAIL=$(sed -n 's/^metadata_detail=//p' "$VERIFYDIR/status" 2>/dev/null)
+		(( CHECK_KEPT )) && DETAIL=$(sed -n 's/^metadata_detail=//p' "$VRES/status" 2>/dev/null)
 		if [ -n "$DETAIL" ] && [ "$DETAIL" = "$(cat "$VERIFYDIR/fsck-restart" 2>/dev/null)" ]; then
 			log "the root's records look damaged as they did before the last full check ($DETAIL): no restart for it again"
 		else
 			log "the root filesystem's records on the internal memory are damaged: a full check as it next starts"
 			NEED_FSCK=1
 		fi
-	elif grep -qx "metadata=ok" "$VERIFYDIR/status" 2>/dev/null; then
+	elif (( ! ROOT_RO )) && grep -qx "metadata=ok" "$VRES/status" 2>/dev/null; then
 		rm -f "$VERIFYDIR/fsck-restart"
 	fi
 	return 0
@@ -428,8 +444,8 @@ REPAIRED_BAD=()   # installed again by repair_system, and still damaged
 repair_system() {
 	local P V A WANT=() IN=() STUCK="$VERIFYDIR/stuck"
 	REPAIRED_BAD=()
-	[ -s "$VERIFYDIR/damaged.list" ] || return 0
-	for P in $(cut -f1 "$VERIFYDIR/damaged.list" | sort -u); do
+	[ -s "$VRES/damaged.list" ] || return 0
+	for P in $(cut -f1 "$VRES/damaged.list" | sort -u); do
 		V=$(dpkg-query -W -f '${Version}' "$P" 2>/dev/null) && [ -n "$V" ] || continue
 		if grep -qxF "$P=$V" "$STUCK" 2>/dev/null; then
 			log "$P=$V was still damaged after being installed again before: not again"
@@ -454,7 +470,7 @@ repair_system() {
 	# damaged: noted
 	for A in ${IN[@]+"${IN[@]}"}; do
 		[ "$(dpkg-query -W -f '${Version}' "${A%%=*}" 2>/dev/null)" = "${A#*=}" ] || continue
-		cut -f1 "$VERIFYDIR/damaged.list" 2>/dev/null | grep -qxF "${A%%=*}" || continue
+		cut -f1 "$VRES/damaged.list" 2>/dev/null | grep -qxF "${A%%=*}" || continue
 		grep -qxF "$A" "$STUCK" 2>/dev/null || echo "$A" >> "$STUCK"
 		REPAIRED_BAD+=("${A%%=*}")
 		log "${A%%=*} is still damaged after being installed again"
@@ -488,7 +504,7 @@ ping_event() {
 	return 0
 }
 judge_damage() {
-	local ST="$VERIFYDIR/status" WHY="" DETAIL="" N C U CRIT P BAD=()
+	local ST="$VRES/status" WHY="" DETAIL="" N C U CRIT P BAD=()
 	if (( ! CHECK_KEPT )); then
 		(( VRC & 2 )) || return 0   # nothing known: nothing changed
 		WHY=records; DETAIL="damaged, and the check's results couldn't be kept"
@@ -541,7 +557,7 @@ run_end() {
 		judge_damage
 		if (( RECOVER )); then
 			: # nothing installed onto it: it's to be reinstalled
-		elif [ -s "$VERIFYDIR/damaged.list" ]; then
+		elif [ -s "$VRES/damaged.list" ]; then
 			if (( NEED_FSCK )); then
 				# not onto records known to be damaged: after the full check (the next run)
 				log "the damaged packages are left until the root has had its full check"
@@ -555,11 +571,12 @@ run_end() {
 	fi
 	set_state idle
 	(( RECOVER )) && return 0   # never a restart it mightn't come back from
-	if (( CHECK_KEPT )) && [ -n "$(sed -n 's/^critical=//p' "$VERIFYDIR/status")" ]; then
+	if (( CHECK_KEPT )) && [ -n "$(sed -n 's/^critical=//p' "$VRES/status")" ]; then
 		log "a package the system needs to start is still damaged: no restart until it's mended"
 		return 0
 	fi
-	[ "$REASON" = night ] && night_restart
+	# (the root read-only: the catch-up's restart too, not left till the night)
+	{ [ "$REASON" = night ] || (( ROOT_RO )); } && night_restart
 }
 
 night_restart() {
@@ -579,7 +596,7 @@ night_restart() {
 		# makes the root read-only as it's marked, errors=remount-ro: the restart follows straight away.)
 		log "restarting for a full check of the root filesystem"
 		local DEV
-		sed -n 's/^metadata_detail=//p' "$VERIFYDIR/status" > "$VERIFYDIR/fsck-restart.new" 2>/dev/null &&
+		sed -n 's/^metadata_detail=//p' "$VRES/status" 2>/dev/null > "$VERIFYDIR/fsck-restart.new" 2>/dev/null &&
 			mv -f "$VERIFYDIR/fsck-restart.new" "$VERIFYDIR/fsck-restart"
 		sync
 		DEV=$(findmnt -n -o SOURCE /)

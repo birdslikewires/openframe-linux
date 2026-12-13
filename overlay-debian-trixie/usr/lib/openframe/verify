@@ -38,10 +38,21 @@
 # boot-time check might delete what the system needs to start, so it counts in metadata_critical.
 # A group whose descriptor is damaged can't have its inodes looked at: metadata_unknown.
 #
+# The metadata check runs first, and what it finds steers the rest. The kernel loads an inode it
+# hasn't in memory as a file is looked up, and one that fails its checksum is an error to it:
+# with errors=remount-ro the whole root is read-only from then on, till the system restarts. So
+# with damaged inodes, nothing is looked up through them: each path is followed through its
+# folders' listings (readdir, whose entries carry the inode's number without loading it), and one
+# that meets a damaged inode, or one in a group whose inodes couldn't be looked at, counts as
+# unreadable without being touched. If the root is read-only all the same (damage this can't see,
+# in a folder's or an extent's own blocks), the results go in /run/openframe-verify instead, with
+# root=readonly.
+#
 # Results in /var/lib/openframe-verify/status (key=value: checked, seconds, files, mib,
 # bad_files, bad_packages, critical, missing, metadata ok|damaged|unchecked, metadata_detail,
 # metadata_inodes: how many inodes are damaged, metadata_critical: how many of those the system
-# needs, metadata_unknown: groups whose inodes couldn't be looked at) and
+# needs, metadata_unknown: groups whose inodes couldn't be looked at, root: readonly if the root
+# was read-only as the check ended) and
 # damaged.list (package, path, why; tab-separated). The exit code is a sum: 1 if a package is
 # damaged, 2 if the metadata is, 4 if something couldn't be checked or the results couldn't be
 # kept; 0 if all's well. It's never more than 7 (anything else came from the shell or the kernel:
@@ -61,6 +72,8 @@ import time
 VARDIR = os.environ.get("OF_VERIFY_VARDIR", "/var/lib/openframe-verify")
 STATUS = os.path.join(VARDIR, "status")
 DAMAGED = os.path.join(VARDIR, "damaged.list")
+# (where they go when the root can't be written)
+RUNDIR = os.environ.get("OF_VERIFY_RUNDIR", "/run/openframe-verify")
 INFO = "/var/lib/dpkg/info"
 # Files the image changes on purpose, so they never match their package's checksum.
 SKIP = {
@@ -95,6 +108,101 @@ _buf = mmap.mmap(-1, BUF)
 
 def log(msg):
     print("verify: " + msg, flush=True)
+
+
+# ---- looking paths up without loading a damaged inode
+
+class Lookup:
+    """Paths followed through their folders' listings, never loading an inode the metadata check
+    found damaged (or one in a group it couldn't look at): see the notes at the top."""
+    OK, BLOCKED, MISSING, OTHER = range(4)
+
+    def __init__(self, inodes, groups, ipg):
+        self.bad = set(inodes)
+        self.groups = set(groups)
+        self.ipg = ipg
+        self.lists = {}
+        self.dev = os.lstat("/").st_dev   # (the root's own inode is always in memory)
+
+    def risky(self, ino):
+        return ino in self.bad or (self.ipg > 0 and (ino - 1) // self.ipg in self.groups)
+
+    def listing(self, d):
+        """name -> (inode number, a link?) for folder d (already followed safely): None if it's on
+        another filesystem, empty if it can't be read."""
+        if d not in self.lists:
+            try:
+                if os.stat(d).st_dev != self.dev:
+                    self.lists[d] = None
+                else:
+                    with os.scandir(d) as it:
+                        self.lists[d] = {e.name: (e.inode(), e.is_symlink()) for e in it}
+            except OSError:
+                self.lists[d] = {}
+        return self.lists[d]
+
+    def resolve(self, path, follow=True, depth=0):
+        """(OK, inode, the path without links) | (BLOCKED, inode) | (MISSING,) | (OTHER,)"""
+        if depth > 40:
+            return (self.OTHER,)
+        parts = [p for p in os.path.normpath(path).split("/") if p]
+        cur, ino = "/", 2
+        if self.risky(ino):
+            return (self.BLOCKED, ino)
+        for i, name in enumerate(parts):
+            lst = self.listing(cur)
+            if lst is None:
+                return (self.OTHER,)
+            ent = lst.get(name)
+            if ent is None:
+                return (self.MISSING,)
+            ino, link = ent
+            if self.risky(ino):
+                return (self.BLOCKED, ino)
+            nxt = os.path.join(cur, name)
+            if link and (follow or i < len(parts) - 1):
+                try:
+                    target = os.readlink(nxt)
+                except OSError:
+                    return (self.OTHER,)
+                rest = "/".join(parts[i + 1:])
+                base = target if target.startswith("/") else os.path.join(cur, target)
+                return self.resolve(base + ("/" + rest if rest else ""), follow, depth + 1)
+            cur = nxt
+        return (self.OK, ino, cur)
+
+    def blocked(self, path, follow=True):
+        return self.resolve(path, follow)[0] == self.BLOCKED
+
+    def walk(self, top):
+        """Every path under folder top, as os.walk would find them, without going into a damaged
+        folder (it's still named)."""
+        r = self.resolve(top)
+        if r[0] != self.OK:
+            return
+        todo = [(top, r[2])]
+        while todo:
+            shown, real = todo.pop()
+            lst = self.listing(real)
+            for name, (ino, link) in sorted((lst or {}).items()):
+                yield os.path.join(shown, name)
+                if link or self.risky(ino):
+                    continue
+                sub = os.path.join(real, name)
+                try:
+                    if stat.S_ISDIR(os.lstat(sub).st_mode):
+                        todo.append((os.path.join(shown, name), sub))
+                except OSError:
+                    pass
+
+
+GUARD = None   # a Lookup once the metadata check has found damaged inodes
+
+
+def touchable(path, follow=True):
+    """Raises OSError (EBADMSG, as the kernel would) for a path that meets a damaged inode."""
+    if GUARD is not None and GUARD.blocked(path, follow):
+        raise OSError(errno.EBADMSG, "a damaged inode on the way", path)
 
 
 # ---- files
@@ -146,6 +254,7 @@ def md5_cached(path):
 def status_fields():
     """dpkg's status: a dict for each installed package, by name."""
     out = {}
+    touchable("/var/lib/dpkg/status")
     with open("/var/lib/dpkg/status", errors="surrogateescape") as f:
         text = f.read()
     for para in text.split("\n\n"):
@@ -209,6 +318,8 @@ def diversions():
     """path -> (where it went, the package that diverted it, or None for a local one)."""
     out = {}
     try:
+        for p in ("/var/lib/dpkg/diversions", "/usr/bin/dpkg-divert"):
+            touchable(p)
         lines = os.popen("dpkg-divert --list 2>/dev/null").read().splitlines()
     except OSError:
         return out
@@ -225,6 +336,7 @@ def excluded_globs():
     pats = []
     for f in ["/etc/dpkg/dpkg.cfg"] + sorted(glob.glob("/etc/dpkg/dpkg.cfg.d/*")):
         try:
+            touchable(f)
             for line in open(f):
                 line = line.strip()
                 if line.startswith("path-exclude"):
@@ -244,6 +356,7 @@ def check_records(only, div, excl):
             continue
         listf = os.path.join(INFO, rec + ".list")
         try:
+            touchable(listf)
             paths = [l.rstrip("\n") for l in open(listf, errors="surrogateescape") if l.strip()]
         except FileNotFoundError:
             bad.append((name, listf, "missing"))
@@ -257,6 +370,7 @@ def check_records(only, div, excl):
             if not path.startswith(SYSTEM) or path.startswith("/boot/"):
                 continue
             try:
+                touchable(path, follow=False)
                 st = os.lstat(path)
                 if stat.S_ISREG(st.st_mode):
                     files_in = True
@@ -268,7 +382,7 @@ def check_records(only, div, excl):
                     bad.append((name, path, "unreadable"))
                 continue
             d = div.get(path)
-            if d and os.path.lexists(d[0]):
+            if d and (GUARD is not None and GUARD.blocked(d[0], False) or os.path.lexists(d[0])):
                 continue
             # (or the folder such a pattern is about: images made before 26 November deleted
             # /usr/share/man and the like outright, not just what's in them, as of-clean does)
@@ -276,7 +390,8 @@ def check_records(only, div, excl):
                 continue
             missing += 1
             bad.append((name, path, "missing"))
-        if files_in and not os.path.exists(os.path.join(INFO, rec + ".md5sums")):
+        if files_in and not (GUARD is not None and GUARD.blocked(os.path.join(INFO, rec + ".md5sums"))) and \
+                not os.path.exists(os.path.join(INFO, rec + ".md5sums")):
             bad.append((name, os.path.join(INFO, rec + ".md5sums"), "missing"))
     return bad, missing
 
@@ -296,10 +411,12 @@ def check_files(only=None):
         conff = set()
         for cf in (os.path.join(INFO, pkg + ".conffiles"),):
             try:
+                touchable(cf)
                 conff = {l.strip() for l in open(cf) if l.strip()}
             except OSError:
                 pass
         try:
+            touchable(md5f)
             lines = open(md5f, errors="surrogateescape").read().splitlines()
         except OSError as e:
             if e.errno in UNREADABLE:
@@ -316,6 +433,7 @@ def check_files(only=None):
             if d and d[1] != name:
                 path = d[0]     # another package's (or a local) diversion: this package's copy is there
             try:
+                touchable(path)
                 st = os.stat(path)
             except FileNotFoundError:
                 if (name, path) not in listed and not any(fnmatch.fnmatchcase(path, p) for p in excl):
@@ -427,6 +545,8 @@ def u32(b, o): return struct.unpack_from("<I", b, o)[0]
 
 damaged_inodes = []     # the damaged inodes' numbers, after a metadata check
 unknown_groups = 0      # groups whose inodes couldn't be looked at (their descriptor is damaged)
+unknown_group_nums = [] # (which)
+inodes_per_group = 0
 first_ino = 11          # the first inode that isn't the filesystem's own
 
 
@@ -454,8 +574,9 @@ def check_metadata(disk, settle=SETTLE):
     dsz = u16(sb, 0xFE) if incompat & 0x80 else 32
     groups = (blocks - first + bpg - 1) // bpg
     per_block = bs // isz
-    global first_ino
+    global first_ino, inodes_per_group
     first_ino = u32(sb, 0x54) if u32(sb, 0x4C) >= 1 else 11
+    inodes_per_group = ipg
 
     def sb_bad(sbb):
         return crc(0xFFFFFFFF, sbb[:0x3FC]) != u32(sbb, 0x3FC)
@@ -548,9 +669,10 @@ def check_metadata(disk, settle=SETTLE):
         still = {x for x in still & now if x[1] in same}
         if not still:
             return True, "%d in flux, settled" % len(first_bad)
-    global damaged_inodes, unknown_groups
+    global damaged_inodes, unknown_groups, unknown_group_nums
     damaged_inodes = sorted(int(d.split(" ")[0]) for what, _, d in still if what == "inode")
-    unknown_groups = sum(1 for what, _, _ in still if what == "descriptor")
+    unknown_group_nums = sorted(int(d.split(" ")[1]) for what, _, d in still if what == "descriptor")
+    unknown_groups = len(unknown_group_nums)
     kinds = {}
     for what, b, d in sorted(still):
         kinds.setdefault(what, []).append(d or str(b))
@@ -562,25 +684,24 @@ def check_metadata(disk, settle=SETTLE):
 
 def critical_inodes(inodes):
     """Which of these inodes (numbers on the root) the system needs to start: the filesystem's
-    own, and the files, links and folders of the critical packages and KEY_PATHS, as they're
-    found now (an inode's number stays while the kernel holds it, damaged on the card or not)."""
+    own, and the files, links and folders of the critical packages and KEY_PATHS, found through
+    their folders' listings (GUARD), so a damaged one is found by its number without loading it."""
     want = set(inodes)
     hit = {i for i in want if i < first_ino}
-    try:
-        dev = os.lstat("/").st_dev
-    except OSError:
-        return want
+    look = GUARD if GUARD is not None else Lookup(inodes, unknown_group_nums, inodes_per_group)
     paths = set(KEY_PATHS)
     for t in KEY_TREES:
-        for top, dirs, files in os.walk(t):
-            paths.update(os.path.join(top, n) for n in dirs + files)
+        paths.update(look.walk(t))
     crit = critical()
     for name, rec in (installed() if crit else []):
         if name in crit:
             for ext in (".list", ".md5sums", ".conffiles", ".preinst", ".postinst", ".prerm", ".postrm"):
                 paths.add(os.path.join(INFO, rec + ext))
             try:
-                with open(os.path.join(INFO, rec + ".list"), errors="surrogateescape") as f:
+                listf = os.path.join(INFO, rec + ".list")
+                if look.blocked(listf):
+                    continue
+                with open(listf, errors="surrogateescape") as f:
                     paths.update(l.rstrip("\n") for l in f)
             except OSError:
                 pass
@@ -590,27 +711,32 @@ def critical_inodes(inodes):
             paths.add(p)
     paths.add("/")
     for p in paths:
-        try:
-            st = os.lstat(p)
-        except OSError:
-            continue
-        if st.st_dev == dev and st.st_ino in want:
-            hit.add(st.st_ino)
+        r = look.resolve(p, follow=False)
+        if r[0] in (Lookup.OK, Lookup.BLOCKED) and r[1] in want:
+            hit.add(r[1])
     return hit
 
 
-def write_status(kv, damaged):
-    os.makedirs(VARDIR, exist_ok=True)
-    tmp = STATUS + ".new"
+def write_status(kv, damaged, where=VARDIR):
+    os.makedirs(where, exist_ok=True)
+    status, dlist = os.path.join(where, "status"), os.path.join(where, "damaged.list")
+    tmp = status + ".new"
     with open(tmp, "w") as f:
         for k, v in kv.items():
             f.write("%s=%s\n" % (k, v))
-    os.replace(tmp, STATUS)
-    tmp = DAMAGED + ".new"
+    os.replace(tmp, status)
+    tmp = dlist + ".new"
     with open(tmp, "w") as f:
         for pkg, path, why in damaged:
             f.write("%s\t%s\t%s\n" % (pkg, path, why))
-    os.replace(tmp, DAMAGED)
+    os.replace(tmp, dlist)
+
+
+def root_readonly():
+    try:
+        return bool(os.statvfs("/").f_flag & os.ST_RDONLY)
+    except OSError:
+        return False
 
 
 def root_device():
@@ -632,6 +758,7 @@ def main(argv):
 
 
 def run(argv):
+    global GUARD
     if len(argv) >= 4 and argv[1] == "image":
         ok, detail = check_metadata(Disk(argv[2], int(argv[3]), direct=False), settle=0)
         print("metadata=%s%s" % ({True: "ok", False: "damaged", None: "unchecked"}[ok], " (%s)" % detail if detail else ""))
@@ -652,30 +779,24 @@ def run(argv):
     kv = {"checked": str(int(t0))}
     rc = 0
     damaged = []
-    if do_files:
-        damaged, files, nbytes, missing = check_files(only)
-        pk = sorted({p for p, _, _ in damaged})
-        crit = critical() if pk else set()
-        kv.update(files=files, mib="%.0f" % (nbytes / 1048576), bad_files=len(damaged), missing=missing, bad_packages=" ".join(pk),
-                  critical=" ".join(p for p in pk if p in crit))
-        log("%d files (%.0f MiB) checked%s" % (files, nbytes / 1048576, ": damaged in %s" % " ".join(pk) if pk else ", all as installed"))
-        for p, path, why in damaged[:20]:
-            log("  %s: %s (%s)" % (p, path, why))
-        if damaged:
-            rc |= 1
     if do_meta:
         dev = root_device()
         try:
             ok, detail = (None, "no root device") if not dev else check_metadata(Disk(dev))
         except OSError as e:
             ok, detail = None, "couldn't read it: %s" % (os.strerror(e.errno) if e.errno else e)
-        except Exception as e:   # (what the files' check found is still kept)
+        except Exception as e:   # (the files are still checked)
             ok, detail = None, "couldn't check: %s" % type(e).__name__
         kv["metadata"] = {True: "ok", False: "damaged", None: "unchecked"}[ok]
         kv["metadata_detail"] = detail
         kv["metadata_inodes"] = len(damaged_inodes) if ok is False else 0
         kv["metadata_critical"] = 0
         kv["metadata_unknown"] = unknown_groups if ok is False else 0
+        if ok is False and (damaged_inodes or unknown_group_nums):
+            try:
+                GUARD = Lookup(damaged_inodes, unknown_group_nums, inodes_per_group)
+            except OSError:
+                GUARD = None
         if ok is False and damaged_inodes:
             try:
                 kv["metadata_critical"] = len(critical_inodes(damaged_inodes))
@@ -687,6 +808,22 @@ def run(argv):
         if ok is False:
             rc |= 2
         elif ok is None and dev:
+            rc |= 4
+    if do_files:
+        try:
+            damaged, files, nbytes, missing = check_files(only)
+            pk = sorted({p for p, _, _ in damaged})
+            crit = critical() if pk else set()
+            kv.update(files=files, mib="%.0f" % (nbytes / 1048576), bad_files=len(damaged), missing=missing, bad_packages=" ".join(pk),
+                      critical=" ".join(p for p in pk if p in crit))
+            log("%d files (%.0f MiB) checked%s" % (files, nbytes / 1048576, ": damaged in %s" % " ".join(pk) if pk else ", all as installed"))
+            for p, path, why in damaged[:20]:
+                log("  %s: %s (%s)" % (p, path, why))
+            if damaged:
+                rc |= 1
+        except Exception as e:   # (what the metadata check found is still kept)
+            log("couldn't check the files: %s: %s" % (type(e).__name__, e))
+            kv["files_detail"] = "couldn't check: %s" % type(e).__name__
             rc |= 4
     kv["seconds"] = "%.0f" % (time.time() - t0)
     if only is None or os.path.exists(STATUS):
@@ -711,17 +848,31 @@ def run(argv):
                        critical=" ".join(p for p in pk if p in crit))
             kv = old
             rc = (1 if damaged else 0) | (2 if old.get("metadata") == "damaged" else 0)
+        if root_readonly():
+            kv["root"] = "readonly"
+            log("the root is read-only")
         try:
             write_status(kv, damaged)
+            for f in ("status", "damaged.list"):   # (an older run's, from when it couldn't be)
+                try:
+                    os.unlink(os.path.join(RUNDIR, f))
+                except OSError:
+                    pass
         except OSError as e:
-            # (a full root, or one made read-only): nothing stale left for of-update to act on
-            log("the results couldn't be kept: %s" % e)
+            # (a full root, or one made read-only): nothing stale left for of-update to act on,
+            # and the results in /run instead
+            log("the results couldn't be kept on the root: %s" % e)
             for f in (DAMAGED, STATUS):
                 try:
                     os.unlink(f)
                 except OSError:
                     pass
-            rc = (rc & 2) | 4
+            try:
+                write_status(kv, damaged, RUNDIR)
+                log("the results are in %s" % RUNDIR)
+            except OSError as e2:
+                log("nor in %s: %s" % (RUNDIR, e2))
+                rc = (rc & 2) | 4
     return rc
 
 

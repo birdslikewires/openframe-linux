@@ -442,12 +442,15 @@ mkdir -p /tmp/verifydir
 # needs, VERIFY_UNKNOWN groups it couldn't look at; VERIFY_CRIT: the damaged packages it calls
 # critical; VERIFY_STALE: its results can't be kept (the status stays as it was)
 if [ "$1 ${2:-}" = "check --packages" ]; then [ -e /tmp/STILL_BAD ] || { : > /tmp/verifydir/damaged.list; sed -i 's/^critical=.*/critical=/; s/^bad_packages=.*/bad_packages=/' /tmp/verifydir/status; }; exit 0; fi
+# VERIFY_TORUN: the root read-only, so its results go in /run (root=readonly)
+VD=/tmp/verifydir; [ -e /tmp/VERIFY_TORUN ] && VD=/tmp/runverify && mkdir -p "$VD"
 if [ ! -e /tmp/VERIFY_STALE ]; then
-cp /tmp/VERIFY_BAD /tmp/verifydir/damaged.list 2>/dev/null || : > /tmp/verifydir/damaged.list
+cp /tmp/VERIFY_BAD $VD/damaged.list 2>/dev/null || : > $VD/damaged.list
 if [ -e /tmp/VERIFY_DETAIL ]; then printf 'checked=%s\nmetadata=damaged\nmetadata_detail=%s\nmetadata_inodes=%s\nmetadata_critical=%s\nmetadata_unknown=%s\n' "$(date +%s)" "$(cat /tmp/VERIFY_DETAIL)" \
-	"$(cat /tmp/VERIFY_INODES 2>/dev/null || echo 0)" "$(cat /tmp/VERIFY_CINODES 2>/dev/null || echo 0)" "$(cat /tmp/VERIFY_UNKNOWN 2>/dev/null || echo 0)" > /tmp/verifydir/status
-else printf 'checked=%s\nmetadata=ok\nmetadata_inodes=0\n' "$(date +%s)" > /tmp/verifydir/status; fi
-printf 'bad_packages=%s\ncritical=%s\n' "$(cut -f1 /tmp/VERIFY_BAD 2>/dev/null | sort -u | paste -sd' ')" "$(cat /tmp/VERIFY_CRIT 2>/dev/null)" >> /tmp/verifydir/status
+	"$(cat /tmp/VERIFY_INODES 2>/dev/null || echo 0)" "$(cat /tmp/VERIFY_CINODES 2>/dev/null || echo 0)" "$(cat /tmp/VERIFY_UNKNOWN 2>/dev/null || echo 0)" > $VD/status
+else printf 'checked=%s\nmetadata=ok\nmetadata_inodes=0\n' "$(date +%s)" > $VD/status; fi
+printf 'bad_packages=%s\ncritical=%s\n' "$(cut -f1 /tmp/VERIFY_BAD 2>/dev/null | sort -u | paste -sd' ')" "$(cat /tmp/VERIFY_CRIT 2>/dev/null)" >> $VD/status
+[ -e /tmp/VERIFY_TORUN ] && echo root=readonly >> $VD/status
 fi
 if [ -s /tmp/VERIFY_RCS ]; then rc=$(head -1 /tmp/VERIFY_RCS); sed -i 1d /tmp/VERIFY_RCS; exit "$rc"; fi
 exit "$(cat /tmp/VERIFY_RC 2>/dev/null || echo 0)"
@@ -461,7 +464,7 @@ printf '#!/bin/bash\nif [ "$1" = allowed ]; then [ ! -e /tmp/PING_OFF ]; exit; f
 export OF_UPDATE_PING=/stub/ping
 BASHV=$(/usr/bin/dpkg-query -W -f='${Version}' bash)
 FSDEV=$(findmnt -n -o SOURCE /); TRIG="/tmp/ext4sys/${FSDEV##*/}/trigger_fs_error"
-vreset() { reset; rm -f /tmp/VERIFY_RC /tmp/VERIFY_BAD /tmp/VERIFY_RCS /tmp/VERIFY_DETAIL /tmp/VERIFY_INODES /tmp/VERIFY_CINODES /tmp/VERIFY_UNKNOWN /tmp/VERIFY_CRIT /tmp/VERIFY_STALE /tmp/STILL_BAD /tmp/REINSTALL_FAIL /tmp/PYPKGS /tmp/MAXMOUNT /tmp/SLOW /run/reboot-required "$TRIG"; rm -rf /tmp/verifydir /tmp/runverify; mkdir -p "${TRIG%/*}"; }
+vreset() { reset; rm -f /tmp/VERIFY_RC /tmp/VERIFY_BAD /tmp/VERIFY_RCS /tmp/VERIFY_DETAIL /tmp/VERIFY_INODES /tmp/VERIFY_CINODES /tmp/VERIFY_UNKNOWN /tmp/VERIFY_CRIT /tmp/VERIFY_STALE /tmp/VERIFY_TORUN /tmp/STILL_BAD /tmp/REINSTALL_FAIL /tmp/PYPKGS /tmp/MAXMOUNT /tmp/SLOW /run/reboot-required "$TRIG"; rm -rf /tmp/verifydir /tmp/runverify; mkdir -p "${TRIG%/*}"; }
 
 vreset
 "$U" run night >/dev/null 2>&1
@@ -619,6 +622,22 @@ echo 6 > /tmp/VERIFY_RC; touch /tmp/VERIFY_STALE; mkdir -p /tmp/verifydir/recove
 "$U" run now >/dev/null 2>&1
 ! grep -qE "verify|of-update-apt|apt-get" /tmp/calls &&
 	ok "to be reinstalled: Update now does nothing" || bad "to be reinstalled: Update now does nothing" "$(cat /tmp/calls)"
+
+# The root read-only as the check ends (the kernel found damage), its results in /run: one damaged
+# inode the system doesn't need, so a restart for the full check, even from a catch-up; no reinstall
+vreset; echo 3 > /tmp/VERIFY_RC; printf 'bc\t/usr/bin/bc\tunreadable\n' > /tmp/VERIFY_BAD; echo "inode: 1 (1985 (checksum))" > /tmp/VERIFY_DETAIL; echo 1 > /tmp/VERIFY_INODES; touch /tmp/VERIFY_TORUN
+sed -i "s/^last=.*/last=$(( $(date +%s) - 25 * 3600 ))/" "$STATUS"   # (a night missed: the catch-up runs)
+"$U" run catchup >/dev/null 2>&1
+tail -1 /tmp/calls | grep -q "^systemctl reboot" && ! grep -q -- "--reinstall" /tmp/calls && [ ! -e /tmp/verifydir/recovery ] && [ ! -e /tmp/runverify/recovery ] &&
+	ok "a read-only root, results in /run, nothing the system needs damaged: restarts for the full check, even from a catch-up" ||
+	bad "a read-only root, results in /run, nothing the system needs damaged: restarts for the full check, even from a catch-up" "$(cat /tmp/calls /tmp/runverify/recovery 2>/dev/null)"
+# and with one the system needs: a reinstall asked for, in /run, no restart
+vreset; echo 3 > /tmp/VERIFY_RC; printf 'bash\t/usr/bin/bash\tunreadable\n' > /tmp/VERIFY_BAD; echo bash > /tmp/VERIFY_CRIT; echo "inode: 1 (1985 (checksum))" > /tmp/VERIFY_DETAIL; echo 1 > /tmp/VERIFY_INODES; echo 1 > /tmp/VERIFY_CINODES; touch /tmp/VERIFY_TORUN
+mkdir -p /tmp/verifydir/recovery.new
+"$U" run night >/dev/null 2>&1
+! grep -q "^systemctl reboot" /tmp/calls && grep -qx "why=records" /tmp/runverify/recovery 2>/dev/null &&
+	ok "  one the system needs: a reinstall asked for, no restart" ||
+	bad "  one the system needs: a reinstall asked for, no restart" "$(cat /tmp/calls /tmp/runverify/recovery 2>/dev/null)"
 
 vreset; echo 3 > /tmp/VERIFY_RC; printf 'bash\t/usr/bin/bash\tzeros\n' > /tmp/VERIFY_BAD; echo "inode: 3 (1985 (checksum))" > /tmp/VERIFY_DETAIL; echo 3 > /tmp/VERIFY_INODES; echo 1 > /tmp/VERIFY_CINODES
 touch /tmp/PING_OFF; "$U" run night >/dev/null 2>&1; rm -f /tmp/PING_OFF /tmp/VERIFY_DETAIL /tmp/VERIFY_INODES /tmp/VERIFY_CINODES /tmp/VERIFY_BAD

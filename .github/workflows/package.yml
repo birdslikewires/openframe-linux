@@ -89,6 +89,12 @@ jobs:
       - name: Test the system check
         run: bash tests/test_verify.sh
 
+      # The system check against the kernel itself: a root on an ext4 loop device (privileged
+      # container), mounted errors=remount-ro, with one inode damaged underneath the kernel. The
+      # check must find it from the card without looking it up, so the root stays writable.
+      - name: Test the system check against the kernel
+        run: bash tests/test_verify_kernel.sh
+
       # of-update-apt, which works out and installs the updates, against real apt and dpkg in a Debian Trixie container, with made-up packages in local repositories: what's planned, what's held back and why, apps removed only when they must be, packages on hold, what's left unused, and its progress.
       - name: Test working out and installing updates
         run: bash tests/test_of_update_apt.sh

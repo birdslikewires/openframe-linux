@@ -6,8 +6,10 @@
 # superblock and a group descriptor, each with the kernel's crc32c and with Python's; damage to
 # file data alone isn't the metadata's. Then the file check against a real package (bc): as
 # installed, zeroed, changed, missing, and missing only from what the image deletes anyway; a
-# link its list names; its records lost; every package in the container as installed; and
-# results that can't be kept, or a dpkg status that can't be read, giving exit 4. It
+# link its list names; its records lost; every package in the container as installed; a damaged
+# inode's paths never looked up (as the metadata check finds them); results the root can't keep
+# in /run; and results that can't be kept anywhere, or a dpkg status that can't be read, giving
+# exit 4. It
 # runs in a Debian Trixie container (Docker) unless it's in one already, and installs
 # e2fsprogs and bc there.
 #   bash tests/test_verify.sh [path to verify]
@@ -196,10 +198,52 @@ if grep -qx "dash True lib True mine False journal True" "$T/ci.out"; then ok "d
 # critical() follows dependencies: libacl1 (coreutils needs it), not bc
 if grep -qx "libacl1 True bc False" "$T/ci.out"; then ok "critical packages: dependencies followed"; else bad "critical packages: dependencies followed" "$(cat "$T/ci.out")"; fi
 
-# The results can't be kept: said, and the exit code says so, with no traceback
+# A damaged inode (as the metadata check finds it): its paths never looked up, counted unreadable;
+# a damaged folder the same for everything in it; and nothing else touched
+python3 - "$SRC" > "$T/guard.out" 2>&1 <<'EOF'
+import importlib.machinery, importlib.util, os, sys
+loader = importlib.machinery.SourceFileLoader("verify", sys.argv[1])
+spec = importlib.util.spec_from_loader("verify", loader)
+v = importlib.util.module_from_spec(spec)
+loader.exec_module(v)
+bc = os.lstat("/usr/bin/bc").st_ino
+real_stat, real_lstat, real_open = os.stat, os.lstat, os.open
+touched = []
+def watch(f):
+    def g(p, *a, **k):
+        try:
+            if real_lstat(p).st_ino in v.GUARD.bad:
+                touched.append(p)
+        except (OSError, TypeError):
+            pass
+        return f(p, *a, **k)
+    return g
+v.GUARD = v.Lookup([bc], [], 0)
+os.stat, os.lstat, os.open = watch(real_stat), watch(real_lstat), watch(real_open)
+bad, files, nbytes, missing = v.check_files({"bc"})
+os.stat, os.lstat, os.open = real_stat, real_lstat, real_open
+print("file", sorted({(p, why) for _, p, why in bad if p == "/usr/bin/bc"}), "touched", touched)
+d = os.lstat("/usr/bin").st_ino
+v.GUARD = v.Lookup([d], [], 0)
+print("folder", v.GUARD.blocked("/usr/bin/bc"), v.GUARD.blocked("/bin/bc"), v.GUARD.blocked("/usr/lib"))
+v.GUARD = v.Lookup([], [0], real_lstat("/").st_ino + 10**9)   # every inode's group unknown
+print("group", v.GUARD.blocked("/usr/bin/bc"))
+EOF
+if grep -qx "file \[('/usr/bin/bc', 'unreadable')\] touched \[\]" "$T/guard.out"; then ok "a damaged inode: counted unreadable, never looked up"; else bad "a damaged inode: counted unreadable, never looked up" "$(cat "$T/guard.out")"; fi
+if grep -qx "folder True True False" "$T/guard.out"; then ok "  a damaged folder: everything through it (links too), nothing else"; else bad "  a damaged folder: everything through it (links too), nothing else" "$(cat "$T/guard.out")"; fi
+if grep -qx "group True" "$T/guard.out"; then ok "  a group that couldn't be looked at: its inodes too"; else bad "  a group that couldn't be looked at: its inodes too" "$(cat "$T/guard.out")"; fi
+
+# The results can't be kept on the root: in /run instead, said so
 touch "$T/afile"
-out=$(OF_VERIFY_VARDIR="$T/afile/var" python3 "$SRC" check --files 2>&1); rc=$?
-if [ $rc = 4 ] && [[ "$out" == *"couldn't be kept"* ]] && [[ "$out" != *Traceback* ]]; then ok "results that can't be kept: exit 4"; else bad "results that can't be kept: exit 4 (rc $rc)" "$out"; fi
+out=$(OF_VERIFY_VARDIR="$T/afile/var" OF_VERIFY_RUNDIR="$T/run" python3 "$SRC" check --files 2>&1); rc=$?
+if [ $rc = 0 ] && [[ "$out" == *"couldn't be kept on the root"* ]] && grep -q '^checked=' "$T/run/status" 2>/dev/null; then ok "results the root can't keep: in /run"; else bad "results the root can't keep: in /run (rc $rc)" "$out"; fi
+# Kept on the root again: the copy in /run goes
+mkdir -p "$T/var2"
+OF_VERIFY_VARDIR="$T/var2" OF_VERIFY_RUNDIR="$T/run" python3 "$SRC" check --files >/dev/null 2>&1
+if [ -s "$T/var2/status" ] && [ ! -e "$T/run/status" ]; then ok "  kept on the root again: the copy in /run gone"; else bad "  kept on the root again: the copy in /run gone" "$(ls "$T/run" "$T/var2" 2>&1)"; fi
+# Nowhere: said, and the exit code says so, with no traceback
+out=$(OF_VERIFY_VARDIR="$T/afile/var" OF_VERIFY_RUNDIR="$T/afile/run" python3 "$SRC" check --files 2>&1); rc=$?
+if [ $rc = 4 ] && [[ "$out" == *"couldn't be kept"* ]] && [[ "$out" != *Traceback* ]]; then ok "results that can't be kept anywhere: exit 4"; else bad "results that can't be kept anywhere: exit 4 (rc $rc)" "$out"; fi
 # dpkg's status unreadable: it couldn't check (4), and says so
 mv /var/lib/dpkg/status "$T/status"
 out=$(python3 "$SRC" check --files 2>&1); rc=$?
