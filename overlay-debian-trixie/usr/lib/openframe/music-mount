@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## music-mount v26.12.1 (5th December 2026)
+## music-mount v26.12.2 (13th December 2026)
 ##  Puts the music an owner has where services can read it (an app or service with allow=music in
 ##  its manifest, such as Lyrion Music Server): each USB drive, and each network share in
 ##  OF-BOOT/settings/shares.txt, mounted read-only in a folder of its own under /media/music.
@@ -24,7 +24,7 @@
 ##  A USB partition is mounted if it has a file system of a kind music is kept on (FAT, exFAT, NTFS,
 ##  ext2-4, HFS+), unless it's an EFI system partition (which a Mac adds to a drive it formats), or an
 ##  OpenFrame's own (labelled OF-something, another OpenFrame's stick included, or on the disk it started
-##  from). A drive is someone else's file system, so nothing on it runs, and its symlinks aren't followed. Its folder is named by its
+##  from, or a system that's been started, whose partitions of-identifier labels BOOTxxxx and ROOTxxxx). A drive is someone else's file system, so nothing on it runs, and its symlinks aren't followed. Its folder is named by its
 ##  label (or "USB drive"), with a number after it if that's taken.
 ##
 ##  shares.txt holds a block of lines for each share, a blank line between them: share=//server/folder
@@ -85,6 +85,13 @@ usb_mount() {
 	# not the disk the OpenFrame started from (a USB stick, for some)
 	ROOTDISK=$(lsblk -no PKNAME "$(findmnt -rno SOURCE /)" 2>/dev/null)
 	DISK=$(lsblk -no PKNAME "/dev/$DEV" 2>/dev/null)
+	# nor another OpenFrame's system: once it's started, of-identifier labels its partitions
+	# BOOTxxxx and ROOTxxxx, the same four characters on both
+	if [[ "${U[ID_FS_LABEL]}" =~ ^(BOOT|ROOT)([0-9A-F]{4})$ ]] && [ -n "$DISK" ]; then
+		local PAIR=ROOT
+		[ "${BASH_REMATCH[1]}" = ROOT ] && PAIR=BOOT
+		lsblk -rno LABEL "/dev/$DISK" 2>/dev/null | grep -qx "$PAIR${BASH_REMATCH[2]}" && exit 0
+	fi
 	[ -n "$DISK" ] && [ "$DISK" = "$ROOTDISK" ] && exit 0
 	OPTS="ro,nosuid,nodev,noexec,nosymfollow,noatime"
 	# (the group media may write, once usb-write makes the drive writable; everyone else may read)
