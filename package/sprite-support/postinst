@@ -87,6 +87,16 @@ case "$1" in
 			in_chroot || systemctl start of-usb-write.socket 2>/dev/null || true
 		fi
 
+		# The apps a unit had before it was reinstalled from a USB stick, installed again once it's on
+		# the network (of-restore.service, at each start while there's a list; and now, for a system
+		# whose image came before this package had it).
+		if ! done_before restore-default; then
+			systemctl enable --quiet of-restore.service 2>/dev/null || true
+		fi
+		if ! in_chroot && [ -s /var/lib/openframe-restore/apps.list ]; then
+			systemctl start --no-block of-restore.service 2>/dev/null || true
+		fi
+
 		# OpenFrame Flash's start-up service.
 		if ! done_before flash-service-default; then
 			systemctl enable --quiet of-flash.service 2>/dev/null || true

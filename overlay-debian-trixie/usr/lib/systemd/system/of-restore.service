@@ -1,0 +1,14 @@
+# The apps an OpenFrame had before it was reinstalled from a USB stick, installed again once it's on the network (/usr/lib/openframe/restore).
+[Unit]
+Description=Install the apps this OpenFrame had again
+ConditionPathExists=/var/lib/openframe-restore/apps.list
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/openframe/restore
+TimeoutStartSec=75min
+
+[Install]
+WantedBy=multi-user.target

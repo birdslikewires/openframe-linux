@@ -437,10 +437,12 @@ echo "verify $*" >> /tmp/calls
 mkdir -p /tmp/verifydir
 # STILL_BAD: still damaged after being installed again; VERIFY_DETAIL: the damaged records it
 # reports; VERIFY_RCS: exit codes for one run after another (then VERIFY_RC)
-if [ "$1 ${2:-}" = "check --packages" ]; then [ -e /tmp/STILL_BAD ] || : > /tmp/verifydir/damaged.list; exit 0; fi
+# VERIFY_INODES: how many damaged inodes it reports; VERIFY_CRIT: the damaged packages it calls critical
+if [ "$1 ${2:-}" = "check --packages" ]; then [ -e /tmp/STILL_BAD ] || { : > /tmp/verifydir/damaged.list; sed -i 's/^critical=.*/critical=/; s/^bad_packages=.*/bad_packages=/' /tmp/verifydir/status; }; exit 0; fi
 cp /tmp/VERIFY_BAD /tmp/verifydir/damaged.list 2>/dev/null || : > /tmp/verifydir/damaged.list
-if [ -e /tmp/VERIFY_DETAIL ]; then printf 'metadata=damaged\nmetadata_detail=%s\n' "$(cat /tmp/VERIFY_DETAIL)" > /tmp/verifydir/status
-else echo metadata=ok > /tmp/verifydir/status; fi
+if [ -e /tmp/VERIFY_DETAIL ]; then printf 'metadata=damaged\nmetadata_detail=%s\nmetadata_inodes=%s\n' "$(cat /tmp/VERIFY_DETAIL)" "$(cat /tmp/VERIFY_INODES 2>/dev/null || echo 0)" > /tmp/verifydir/status
+else printf 'metadata=ok\nmetadata_inodes=0\n' > /tmp/verifydir/status; fi
+printf 'bad_packages=%s\ncritical=%s\n' "$(cut -f1 /tmp/VERIFY_BAD 2>/dev/null | sort -u | paste -sd' ')" "$(cat /tmp/VERIFY_CRIT 2>/dev/null)" >> /tmp/verifydir/status
 if [ -s /tmp/VERIFY_RCS ]; then rc=$(head -1 /tmp/VERIFY_RCS); sed -i 1d /tmp/VERIFY_RCS; exit "$rc"; fi
 exit "$(cat /tmp/VERIFY_RC 2>/dev/null || echo 0)"
 VERIFY
@@ -450,7 +452,7 @@ printf '#!/bin/bash\necho "Maximum mount count:      $(cat /tmp/MAXMOUNT 2>/dev/
 export OF_UPDATE_VERIFY=/stub/verify OF_UPDATE_VERIFYDIR=/tmp/verifydir OF_UPDATE_EXT4SYS=/tmp/ext4sys
 BASHV=$(/usr/bin/dpkg-query -W -f='${Version}' bash)
 FSDEV=$(findmnt -n -o SOURCE /); TRIG="/tmp/ext4sys/${FSDEV##*/}/trigger_fs_error"
-vreset() { reset; rm -f /tmp/VERIFY_RC /tmp/VERIFY_BAD /tmp/VERIFY_RCS /tmp/VERIFY_DETAIL /tmp/STILL_BAD /tmp/PYPKGS /tmp/MAXMOUNT /tmp/SLOW "$TRIG"; rm -rf /tmp/verifydir; mkdir -p "${TRIG%/*}"; }
+vreset() { reset; rm -f /tmp/VERIFY_RC /tmp/VERIFY_BAD /tmp/VERIFY_RCS /tmp/VERIFY_DETAIL /tmp/VERIFY_INODES /tmp/VERIFY_CRIT /tmp/STILL_BAD /tmp/PYPKGS /tmp/MAXMOUNT /tmp/SLOW "$TRIG"; rm -rf /tmp/verifydir; mkdir -p "${TRIG%/*}"; }
 
 vreset
 "$U" run night >/dev/null 2>&1
@@ -533,6 +535,45 @@ A=$(grep -c -- "--reinstall bash=" /tmp/calls); : > /tmp/calls
 [ "$A" = 1 ] && ! grep -q -- "--reinstall bash=" /tmp/calls && grep -qx "bash=$BASHV" /tmp/verifydir/stuck &&
 	ok "still damaged straight after going in again: not tried again at that version" ||
 	bad "still damaged straight after going in again: not tried again at that version" "$A; $(cat /tmp/calls /tmp/verifydir/stuck)"
+
+# Damage past mending (judge_damage): no restart, nothing installed, the owner asked to reinstall
+vreset; echo 3 > /tmp/VERIFY_RC; printf 'bash\t/usr/bin/bash\tzeros\n' > /tmp/VERIFY_BAD; echo "inode: 3 (1985 (checksum))" > /tmp/VERIFY_DETAIL; echo 3 > /tmp/VERIFY_INODES
+"$U" run night >/dev/null 2>&1
+! grep -qE -- "--reinstall|^systemctl reboot" /tmp/calls && [ ! -e "$TRIG" ] && [ ! -e /tmp/verifydir/fsck-restart ] &&
+	grep -qx "why=records" /tmp/verifydir/recovery 2>/dev/null && [ "$(field state)" = idle ] &&
+	ok "damaged inodes: no restart, nothing installed, a reinstall asked for" ||
+	bad "damaged inodes: no restart, nothing installed, a reinstall asked for" "$(cat /tmp/calls /tmp/verifydir/recovery)"
+: > /tmp/calls
+"$U" run night >/dev/null 2>&1
+grep -q "^verify check$" /tmp/calls && ! grep -qE "of-update-apt upgrade|apt-get|^systemctl reboot" /tmp/calls &&
+	[ -e /tmp/verifydir/recovery ] &&
+	ok "to be reinstalled: the next night's run only checks" ||
+	bad "to be reinstalled: the next night's run only checks" "$(cat /tmp/calls)"
+rm -f /tmp/VERIFY_DETAIL /tmp/VERIFY_INODES /tmp/VERIFY_BAD; echo 0 > /tmp/VERIFY_RC; : > /tmp/calls
+"$U" run night >/dev/null 2>&1
+[ ! -e /tmp/verifydir/recovery ] && ! grep -q "of-update-apt upgrade" /tmp/calls &&
+	ok "to be reinstalled, then nothing damaged: the request's taken back" ||
+	bad "to be reinstalled, then nothing damaged: the request's taken back" "$(cat /tmp/calls)"
+
+vreset; echo 1 > /tmp/VERIFY_RC; printf 'bash\t/usr/bin/bash\tchanged\n' > /tmp/VERIFY_BAD; echo bash > /tmp/VERIFY_CRIT; touch /tmp/STILL_BAD
+"$U" run night >/dev/null 2>&1
+grep -q -- "--reinstall bash=" /tmp/calls && ! grep -q "^systemctl reboot" /tmp/calls &&
+	grep -qx "why=files" /tmp/verifydir/recovery 2>/dev/null && grep -qx "detail=bash" /tmp/verifydir/recovery &&
+	ok "a package needed to start, still damaged once installed again: a reinstall asked for, no restart" ||
+	bad "a package needed to start, still damaged once installed again: a reinstall asked for, no restart" "$(cat /tmp/calls /tmp/verifydir/recovery)"
+
+vreset; echo 1 > /tmp/VERIFY_RC; printf 'bash\t/usr/bin/bash\tchanged\n' > /tmp/VERIFY_BAD; echo bash > /tmp/VERIFY_CRIT
+"$U" run night >/dev/null 2>&1
+grep -q -- "--reinstall bash=" /tmp/calls && [ ! -e /tmp/verifydir/recovery ] &&
+	ok "a package needed to start, mended by installing it again: no reinstall asked for" ||
+	bad "a package needed to start, mended by installing it again: no reinstall asked for" "$(cat /tmp/calls /tmp/verifydir/recovery)"
+
+vreset; echo 1 > /tmp/VERIFY_RC; printf 'bash\t/usr/bin/bash\tchanged\n' > /tmp/VERIFY_BAD; echo bash > /tmp/VERIFY_CRIT
+mkdir -p /boot/settings; echo automatic=no > /boot/settings/updates.txt
+"$U" run night >/dev/null 2>&1; rm -f /boot/settings/updates.txt
+[ ! -e /tmp/verifydir/recovery ] && ! grep -qE "apt-get|systemctl reboot" /tmp/calls &&
+	ok "automatic off, a package needed to start damaged: not past mending (nothing's been tried)" ||
+	bad "automatic off, a package needed to start damaged: not past mending (nothing's been tried)" "$(cat /tmp/calls /tmp/verifydir/recovery)"
 
 vreset; echo 0 > /tmp/PENDING; touch /tmp/SLOW
 "$U" run night >/dev/null 2>&1 & P=$!

@@ -29,8 +29,13 @@
 # wrong. That can't be put right while the system runs from it; of-update has the boot-time
 # check (which repairs by itself, fsck.repair=yes) look at the whole filesystem at the next start.
 #
+# Some packages the system can't start (or put itself right) without: CRITICAL, and what they
+# depend on. A damaged one is named in critical=, so of-update can tell damage it can mend from
+# damage that needs the system installing again.
+#
 # Results in /var/lib/openframe-verify/status (key=value: checked, seconds, files, mib,
-# bad_files, bad_packages, missing, metadata ok|damaged|unchecked, metadata_detail) and
+# bad_files, bad_packages, critical, missing, metadata ok|damaged|unchecked, metadata_detail,
+# metadata_inodes: how many inodes are damaged) and
 # damaged.list (package, path, why; tab-separated). The exit code is a sum: 1 if a package is
 # damaged, 2 if the metadata is, 4 if something couldn't be checked or the results couldn't be
 # kept; 0 if all's well. It's never more than 7 (anything else came from the shell or the kernel:
@@ -64,6 +69,13 @@ REMOVED = ("/usr/share/doc/*", "/usr/share/man/*", "/usr/share/doc-base/*",
 SYSTEM = ("/usr/", "/opt/", "/bin/", "/sbin/", "/lib/", "/lib32/", "/lib64/", "/libx32/")
 # Errors that mean the card gave back something it shouldn't have: the file counts as damaged.
 UNREADABLE = {errno.EIO, errno.EBADMSG, errno.EUCLEAN}
+# What starting the system, getting onto the network and putting it right take, with everything
+# they depend on (critical()): the running kernel's package is added to these.
+CRITICAL = ("systemd", "systemd-sysv", "udev", "libc6", "libc-bin", "util-linux", "mount", "e2fsprogs",
+            "dosfstools", "bash", "dash", "coreutils", "findutils", "grep", "sed", "gzip", "tar", "dpkg",
+            "apt", "kmod", "iproute2", "netplan.io", "wpasupplicant", "curl", "ca-certificates",
+            "systemd-resolved", "systemd-timesyncd", "zram-tools", "python3-minimal", "openframe-scripts",
+            "openframe-sprite-support", "openframe-sprite")
 SETTLE = 40     # seconds between the reads of a suspect block
 BUF = 1 << 20   # O_DIRECT reads: 1 MiB at a time, aligned
 
@@ -120,23 +132,64 @@ def md5_cached(path):
         return "unreadable" if e.errno in UNREADABLE else None
 
 
+def status_fields():
+    """dpkg's status: a dict for each installed package, by name."""
+    out = {}
+    with open("/var/lib/dpkg/status", errors="surrogateescape") as f:
+        text = f.read()
+    for para in text.split("\n\n"):
+        fields = {}
+        key = None
+        for line in para.splitlines():
+            if line[:1] in (" ", "\t"):
+                if key:
+                    fields[key] += " " + line.strip()
+            elif ":" in line:
+                key, _, v = line.partition(":")
+                fields[key] = v.strip()
+        if fields.get("Status", "").endswith(" installed") and fields.get("Package"):
+            out[fields["Package"]] = fields
+    return out
+
+
+def critical():
+    """The packages the system can't start or mend itself without: CRITICAL, the running
+    kernel's and the essential ones (which nothing names as a dependency), with everything they depend on (every installed choice of an alternative, and
+    whatever provides a virtual package). Empty if dpkg's status can't be read."""
+    try:
+        pk = status_fields()
+    except OSError:
+        return set()
+    provides = {}
+    for name, f in pk.items():
+        for p in f.get("Provides", "").split(","):
+            p = p.strip().split(" ")[0]
+            if p:
+                provides.setdefault(p, set()).add(name)
+    todo = [n for n in CRITICAL + ("linux-image-" + os.uname().release,) if n in pk]
+    todo += [n for n, f in pk.items() if f.get("Essential") == "yes" and n not in todo]
+    seen = set(todo)
+    while todo:
+        f = pk[todo.pop()]
+        for field in ("Pre-Depends", "Depends"):
+            for alt in f.get(field, "").split(","):
+                for d in alt.split("|"):
+                    d = d.strip().split(" ")[0].split(":")[0]
+                    for n in ([d] if d in pk else []) + sorted(provides.get(d, ())):
+                        if n not in seen:
+                            seen.add(n)
+                            todo.append(n)
+    return seen
+
+
 def installed():
     """The installed packages, as their records in /var/lib/dpkg/info are named (pkg, or pkg:arch
     for one that can be installed for several architectures), from dpkg's status. Raises OSError
     if the status can't be read."""
     out = []
-    with open("/var/lib/dpkg/status", errors="surrogateescape") as f:
-        text = f.read()
-    for para in text.split("\n\n"):
-        fields = {}
-        for line in para.splitlines():
-            if line[:1] not in (" ", "\t") and ":" in line:
-                k, _, v = line.partition(":")
-                fields[k] = v.strip()
-        if fields.get("Status", "").endswith(" installed") and fields.get("Package"):
-            name, arch = fields["Package"], fields.get("Architecture", "")
-            multi = fields.get("Multi-Arch") == "same"
-            out.append((name, name + ":" + arch if multi and arch else name))
+    for name, f in status_fields().items():
+        arch = f.get("Architecture", "")
+        out.append((name, name + ":" + arch if f.get("Multi-Arch") == "same" and arch else name))
     return out
 
 
@@ -358,6 +411,9 @@ def u16(b, o): return struct.unpack_from("<H", b, o)[0]
 def u32(b, o): return struct.unpack_from("<I", b, o)[0]
 
 
+damaged_inodes = 0
+
+
 def check_metadata(disk, settle=SETTLE):
     """Returns (ok, detail). ok is None if it couldn't check (not ext4 with metadata_csum)."""
     crc = Crc32c()
@@ -467,6 +523,8 @@ def check_metadata(disk, settle=SETTLE):
         still = {x for x in still & now if x[1] in same}
         if not still:
             return True, "%d in flux, settled" % len(first_bad)
+    global damaged_inodes
+    damaged_inodes = sum(1 for what, _, _ in still if what == "inode")
     kinds = {}
     for what, b, d in sorted(still):
         kinds.setdefault(what, []).append(d or str(b))
@@ -512,6 +570,7 @@ def run(argv):
     if len(argv) >= 4 and argv[1] == "image":
         ok, detail = check_metadata(Disk(argv[2], int(argv[3]), direct=False), settle=0)
         print("metadata=%s%s" % ({True: "ok", False: "damaged", None: "unchecked"}[ok], " (%s)" % detail if detail else ""))
+        print("metadata_inodes=%d" % (damaged_inodes if ok is False else 0))
         return 0 if ok else 2
     if len(argv) < 2 or argv[1] != "check":
         print("usage: verify check [--files|--metadata] [--packages P ...] | verify image <file> <offset>", file=sys.stderr)
@@ -530,7 +589,9 @@ def run(argv):
     if do_files:
         damaged, files, nbytes, missing = check_files(only)
         pk = sorted({p for p, _, _ in damaged})
-        kv.update(files=files, mib="%.0f" % (nbytes / 1048576), bad_files=len(damaged), missing=missing, bad_packages=" ".join(pk))
+        crit = critical() if pk else set()
+        kv.update(files=files, mib="%.0f" % (nbytes / 1048576), bad_files=len(damaged), missing=missing, bad_packages=" ".join(pk),
+                  critical=" ".join(p for p in pk if p in crit))
         log("%d files (%.0f MiB) checked%s" % (files, nbytes / 1048576, ": damaged in %s" % " ".join(pk) if pk else ", all as installed"))
         for p, path, why in damaged[:20]:
             log("  %s: %s (%s)" % (p, path, why))
@@ -544,6 +605,7 @@ def run(argv):
             ok, detail = None, "couldn't read it: %s" % (os.strerror(e.errno) if e.errno else e)
         kv["metadata"] = {True: "ok", False: "damaged", None: "unchecked"}[ok]
         kv["metadata_detail"] = detail
+        kv["metadata_inodes"] = damaged_inodes if ok is False else 0
         log("the root's metadata: %s%s" % (kv["metadata"], " (%s)" % detail if detail else ""))
         if ok is False:
             rc |= 2
@@ -566,7 +628,10 @@ def run(argv):
             except OSError:
                 pass
             damaged = [d for d in prev if d[0] not in only] + damaged
-            old.update(checked=kv["checked"], bad_files=len(damaged), bad_packages=" ".join(sorted({d[0] for d in damaged})))
+            pk = sorted({d[0] for d in damaged})
+            crit = critical() if pk else set()
+            old.update(checked=kv["checked"], bad_files=len(damaged), bad_packages=" ".join(pk),
+                       critical=" ".join(p for p in pk if p in crit))
             kv = old
             rc = (1 if damaged else 0) | (2 if old.get("metadata") == "damaged" else 0)
         try:

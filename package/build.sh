@@ -35,6 +35,8 @@ SUPPORT=(
   etc/apt/apt.conf.d/52openframe-media usr/lib/openframe/settings/shares.txt
   # OpenFrame Flash, which installs this system onto the internal memory
   usr/local/sbin/of-flash usr/lib/openframe/flash usr/lib/systemd/system/of-flash.service
+  # Reinstalling from a USB stick when the internal memory is damaged past mending, and the apps back after
+  usr/lib/openframe/recover usr/lib/openframe/restore usr/lib/systemd/system/of-restore.service
   usr/lib/systemd/system/getty@tty1.service.d usr/lib/openframe/settings/flash.txt
   # Erasing for the next owner (Settings, About)
   usr/local/sbin/of-reset

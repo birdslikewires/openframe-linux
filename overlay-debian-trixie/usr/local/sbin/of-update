@@ -72,7 +72,13 @@
 ##  installed, and the boot-time check repairs them (fsck.repair=yes; it goes through the whole root
 ##  at every start, openframe-scripts setting its maximum mount count to 1, or the root's marked as
 ##  having errors if not). Not twice for the same damage, though: what a full check leaves is no
-##  restart's to put right. If the check can't run at all, Python (which it's written in) is likely
+##  restart's to put right. Damage the system can't come back from, though, is no reason to restart
+##  at all: damaged inodes (the card's damage has, every time it's been tried, taken the files the
+##  system starts with, past what the boot-time check can mend), or a package the system needs to
+##  start (verify's critical=) still damaged once it's been installed again. Then nothing restarts
+##  or updates, and the interface asks the owner to reinstall it from a USB stick, while it still
+##  runs (recovery, below; /usr/lib/openframe/recover).
+##  If the check can't run at all, Python (which it's written in) is likely
 ##  what's damaged, so Python's packages are installed again, with apt-get, and it's tried once
 ##  more. With automatic updates off, the check still runs and says what it found, but nothing's
 ##  installed or restarted.
@@ -442,6 +448,35 @@ repair_system() {
 	done
 }
 
+# Whether the damage check_system found is past mending (above): sets RECOVER and keeps it in
+# $VERIFYDIR/recovery (why=, detail=, since=), which the interface watches, asking the owner to
+# reinstall from a USB stick. With "repaired", packages have been installed again since the check,
+# so damaged ones the system needs to start are past mending too. A check that finds nothing
+# damaged takes it away again.
+RECOVER=0
+RECOVERY="$VERIFYDIR/recovery"
+judge_damage() {
+	local ST="$VERIFYDIR/status" WHY="" DETAIL="" N CRIT
+	N=$(sed -n 's/^metadata_inodes=//p' "$ST" 2>/dev/null)
+	CRIT=$(sed -n 's/^critical=//p' "$ST" 2>/dev/null)
+	if [[ "$N" =~ ^[0-9]+$ ]] && (( N > 0 )) && grep -qx "metadata=damaged" "$ST" 2>/dev/null; then
+		WHY=records; DETAIL=$(sed -n 's/^metadata_detail=//p' "$ST")
+	elif [ -n "$CRIT" ] && [ "${1:-}" = repaired ]; then
+		WHY=files; DETAIL=$CRIT
+	fi
+	if [ -n "$WHY" ]; then
+		RECOVER=1
+		NEED_FSCK=0
+		log "damage on the internal memory the system can't come back from ($WHY: $DETAIL): no restart; the owner is asked to reinstall it"
+		[ -e "$RECOVERY" ] && [ "$(sed -n 's/^why=//p' "$RECOVERY")" = "$WHY" ] && return 0
+		printf 'why=%s\ndetail=%s\nsince=%s\n' "$WHY" "$DETAIL" "$(date +%s)" > "$RECOVERY.new" && mv -f "$RECOVERY.new" "$RECOVERY"
+		sync
+	elif [ -e "$RECOVERY" ] && grep -qx "metadata=ok" "$ST" 2>/dev/null && grep -qx "bad_packages=" "$ST" 2>/dev/null; then
+		log "nothing damaged on the internal memory now: the request to reinstall is taken back"
+		rm -f "$RECOVERY"
+	fi
+}
+
 # The end of an automatic run, however it went (the EXIT trap): the system checked, after the
 # update (whose writing is the likeliest to set the internal memory off), anything damaged put
 # right, unless an alarm is due (installing again can restart the interface), then the night's
@@ -450,7 +485,10 @@ run_end() {
 	if [ "$REASON" != now ]; then
 		set_state preparing
 		check_system fix
-		if [ -s "$VERIFYDIR/damaged.list" ]; then
+		judge_damage
+		if (( RECOVER )); then
+			: # nothing installed onto it: it's to be reinstalled
+		elif [ -s "$VERIFYDIR/damaged.list" ]; then
 			if (( NEED_FSCK )); then
 				# not onto records known to be damaged: after the full check (the next run)
 				log "the damaged packages are left until the root has had its full check"
@@ -458,10 +496,12 @@ run_end() {
 				log "an alarm is due or ringing: the damaged packages are left for the next run"
 			else
 				repair_system
+				judge_damage repaired
 			fi
 		fi
 	fi
 	set_state idle
+	(( RECOVER )) && return 0   # never a restart it mightn't come back from
 	[ "$REASON" = night ] && night_restart
 }
 
@@ -517,8 +557,18 @@ run)
 		# The check still says what it finds (in its status); nothing's put right without them.
 		if [ "$REASON" = night ]; then
 			exec 9>"$LOCK"
-			flock -n 9 && check_system
+			flock -n 9 && { check_system; judge_damage; }
 		fi
+		exit 0
+	fi
+	# To be reinstalled (recovery, above): nothing more is written to it, only checked again, at
+	# night and at a catch-up (judge_damage takes the request back if nothing's damaged now).
+	if [ "$REASON" != now ] && [ -e "$RECOVERY" ]; then
+		log "this OpenFrame is to be reinstalled (damage on its internal memory): no update"
+		exec 9>"$LOCK"
+		flock -n 9 || exit 0
+		check_system
+		judge_damage
 		exit 0
 	fi
 	# The night's run, nowhere near the quiet time: the timer went off as the clock was set

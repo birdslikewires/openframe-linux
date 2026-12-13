@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## flash v26.11.26 (30th November 2026)
+## flash v26.12.1 (13th December 2026)
 ##  Installs this system onto an OpenFrame's internal memory (MMC), with the firmware
 ##  brought up to date, after backing up what the unit had. Run as 'of-flash boot' by
 ##  of-flash.service at every boot, and 'of-flash flash|backup|status|clean' by hand.
@@ -39,7 +39,11 @@
 ##    4. Write the image to the MMC and read it back (three tries). A restart during
 ##       the read-back checks it again rather than writing it again.
 ##    5. Put the kept settings into the MMC's OF-BOOT/settings (all but flash.txt). From a
-##       stick in use as a system, only wifi.txt's network name and password.
+##       stick in use as a system, only wifi.txt's network name and password. Then, if the
+##       unit's own damaged system made this stick (recover, which leaves them in
+##       /var/lib/openframe-flash/restore/<CID>), its owner's photos, its interface's settings
+##       and its apps' data go back into the new system, with the list of its apps, which the
+##       new system installs again once it's on the network (of-restore).
 ##    6. Mark the unit done, reset this stick's settings to the blank ones (flash.txt
 ##       stays; 'again' becomes 'yes'; a stick in use as a system keeps its own), play a
 ##       sound, say so, and power off.
@@ -170,18 +174,18 @@ C_GRN=$'\033[0;32m'; C_LGN=$'\033[1;32m'; C_YEL=$'\033[1;33m'; C_LCY=$'\033[1;36
 B_BLU=$'\033[44m'; B_RED=$'\033[41m'; B_GRN=$'\033[42m'; B_BRN=$'\033[43m'
 
 STEPS=("Back up what's there" "Bring the firmware up to date" "Write the new system" "Check the new system" "Copy this stick's settings")
-PHASES=(checks fwbackup mmcbackup verify fw fwupdate erase write check settings)
+PHASES=(checks fwbackup mmcbackup verify fw fwupdate erase write check settings restore)
 # fwrestart: the restart for a firmware chip locked until a reset (no bar).
-declare -A PH_STEP=([checks]=0 [fwbackup]=0 [mmcbackup]=0 [verify]=0 [fw]=1 [fwupdate]=1 [fwrestart]=1 [erase]=2 [write]=2 [check]=3 [settings]=4)
+declare -A PH_STEP=([checks]=0 [fwbackup]=0 [mmcbackup]=0 [verify]=0 [fw]=1 [fwupdate]=1 [fwrestart]=1 [erase]=2 [write]=2 [check]=3 [settings]=4 [restore]=4)
 declare -A PH_LABEL=([checks]="Checking this OpenFrame" [fwbackup]="Backing up the firmware"
 	[mmcbackup]="Backing up the internal memory" [verify]="Checking the backup" [fw]="Checking the firmware"
 	[fwupdate]="Reading the firmware chip"
 	[erase]="Erasing the internal memory" [write]="Writing the new system" [check]="Checking the new system"
-	[settings]="Copying this stick's settings")
+	[settings]="Copying this stick's settings" [restore]="Putting back photos and settings")
 # Seconds each takes on the study unit, for the time to go (the current one goes by
 # how it's getting on). The firmware update's is set once its plan is known: nothing
 # for a unit whose firmware is current.
-declare -A PH_EST=([checks]=5 [fwbackup]=4 [mmcbackup]=80 [verify]=35 [fw]=3 [fwupdate]=0 [erase]=15 [write]=130 [check]=80 [settings]=3)
+declare -A PH_EST=([checks]=5 [fwbackup]=4 [mmcbackup]=80 [verify]=35 [fw]=3 [fwupdate]=0 [erase]=15 [write]=130 [check]=80 [settings]=3 [restore]=10)
 # Seconds for each part of a firmware update (reading the chip, then each block
 # written, erased and programmed, then read back twice), until the first part done
 # says how this unit's chip is getting on.
@@ -498,7 +502,8 @@ message() {
 screen_done() {
 	message "$B_GRN" "Done" "${C_LGN}√  ${C_WHT}The new system is installed on the internal memory." "" \
 		"${C_GRY}Backups:  $(backups_at "$1")" "" \
-		"Remove the stick once the OpenFrame has powered off."
+		"${C_WHT}Remove the stick, and the OpenFrame switches off." \
+		"Then switch it on again to start the new system."
 }
 
 # Already installed: $1 the unit's folder from then (its name starts with when).
@@ -778,6 +783,51 @@ power_off() {
 		return 0
 	fi
 	systemctl poweroff
+}
+
+# Done: the last page stays up (the owner may be away) until the stick comes out, and then the
+# OpenFrame switches off. This system is the stick's, so once it's out nothing more can be read
+# from it: a program not already in memory wouldn't start. So what switching off takes is copied
+# into RAM first (systemctl and its libraries, run through glibc's loader, so nothing's looked up
+# on the stick: --force twice writes out what's waiting and switches off at once, with no
+# service stopped), the stick's file systems are made read-only, so they're clean whenever it's
+# pulled (the internal memory's are unmounted already), and the wait is the shell's own: a read
+# on a pipe of our own for a second at a time, and a look for the stick's disk in /sys. If the
+# copy won't run, it's the countdown and switching off as before.
+off_when_stick_out() {
+	local D X="$RUNDIR/off" M
+	if [ -n "${OF_FLASH_TEST_NOPOWEROFF:-}" ]; then
+		log "test: would wait for the stick to come out, then switch off"
+		return 0
+	fi
+	D=$(root_disk); D=${D##*/}
+	mkdir -p "$X"
+	# shellcheck disable=SC2046
+	if [ -z "$D" ] || [ ! -e "/sys/block/$D" ] ||
+		! cp -L /usr/bin/systemctl $(ldd /usr/bin/systemctl | grep -o '/[^ ]*') "$X/" 2>/dev/null ||
+		! "$X/ld-linux.so.2" --library-path "$X" "$X/systemctl" --version >/dev/null 2>&1; then
+		log "couldn't make ready to switch off without the stick: switching off now"
+		countdown 20 "Powering off"
+		power_off
+		return
+	fi
+	log "done: switching off once the stick ($D) is taken out"
+	# Nothing more over the last page: the timers stopped (they'd fail on a read-only system, and
+	# systemd would say so on the screen), systemd's status lines off (SIGRTMIN+21), and the
+	# kernel's messages (the stick's disk errors as it goes) kept off the console
+	# shellcheck disable=SC2046
+	systemctl stop $(systemctl list-units --type=timer --plain --no-legend 2>/dev/null | awk '{ print $1 }') 2>/dev/null
+	kill -s SIGRTMIN+21 1 2>/dev/null
+	dmesg -n 1 2>/dev/null
+	sync
+	# the stick's file systems, the root last (what's still writing to it carries on read-only)
+	for M in $(findmnt -rn -o TARGET,SOURCE | awk -v d="/dev/$D" 'index($2, d) == 1 { print $1 }' | sort -r); do
+		mount -o remount,ro "$M" 2>/dev/null
+	done
+	sync
+	exec 9<> <(:)
+	while [ -e "/sys/block/$D" ]; do read -r -t 1 -u 9 _ || :; done
+	"$X/ld-linux.so.2" --library-path "$X" "$X/systemctl" poweroff --force --force
 }
 
 ## The steps.
@@ -1366,6 +1416,48 @@ settings_to_mmc() {
 	kv_set "$UDIR/info.txt" settings "$(ls "$K" | paste -sd ' ' -)"
 }
 
+# Step 5, continued: what the unit's own damaged system left on this stick for it (recover), if
+# anything, into the new system: Photos' pictures (/media/internal, the group media's, as the
+# media script keeps them), the interface's settings (/var/lib/sprite, sprite's), and the apps'
+# data and services (/var/lib/private/sprite-apps: systemd gives each app's folder to its user as
+# it starts; /var/lib/sprite-services), and the list of its apps, which of-restore installs again.
+# The users and the group are the new system's, by name. Once it's all in, it's taken off the
+# stick: the owner's photos aren't left on it.
+restore_to_mmc() {
+	local R="$STATEDIR/restore/$CID" P2 M="$RUNDIR/mmcroot" G U
+	[ -d "$R" ] || return 0
+	phase restore
+	P2=$(lsblk -l -n -p -o NAME "$MMC" | sed -n 3p)
+	[ -b "$P2" ] || fail "The new system's root didn't appear." \
+		"The new system is installed, without this unit's photos and settings. Leave the stick in to try again."
+	mkdir -p "$M"
+	mount -t ext4 -o rw,noatime "$P2" "$M" || fail "The new system's root wouldn't mount." \
+		"The new system is installed, without this unit's photos and settings. Leave the stick in to try again."
+	if [ -f "$R/restore.tar" ] && ! tar -C "$M" -xpf "$R/restore.tar" --numeric-owner; then
+		umount "$M"
+		fail "This unit's photos and settings couldn't be put back." \
+			"The new system is installed. Leave the stick in to try again."
+	fi
+	G=$(awk -F: '$1 == "media" { print $3 }' "$M/etc/group")
+	if [ -d "$M/media/internal" ] && [ -n "$G" ]; then
+		chown -R "0:$G" "$M/media/internal"
+		find "$M/media/internal" -type f -exec chmod g+rw {} +
+		find "$M/media/internal" -type d -exec chmod 2775 {} +
+	fi
+	U=$(awk -F: '$1 == "sprite" { print $3 ":" $4 }' "$M/etc/passwd")
+	[ -d "$M/var/lib/sprite" ] && [ -n "$U" ] && chown -R "$U" "$M/var/lib/sprite"
+	if [ -s "$R/apps.list" ]; then
+		mkdir -p "$M/var/lib/openframe-restore"
+		cp "$R/apps.list" "$M/var/lib/openframe-restore/apps.list"
+	fi
+	sync
+	umount "$M" || { sleep 2; umount "$M"; } || fail "The new system's root couldn't be put away." \
+		"The new system is installed with this unit's photos and settings. Leave the stick in to finish next time."
+	kv_set "$UDIR/info.txt" restored "$(cat "$R/info.txt" 2>/dev/null | paste -sd ' ' -)"
+	rm -rf "$R"
+	sync
+}
+
 # Step 6: done. At boot this stick's settings go back to the blank ones for the next
 # unit (flash.txt stays, 'again' becoming 'yes'), unless it's in use as a system: they're
 # its own, and stay.
@@ -1422,20 +1514,19 @@ run_unit() {
 		kv_set "$UDIR/info.txt" resumed "${BEFORE:+$BEFORE; }$(date '+%F %T') (was $STATE)"
 	fi
 	case "$STATE" in
-		new|backing-up) rm -f "$FWPENDING"; backup; firmware; write_mmc; settings_to_mmc ;;
-		backed-up) firmware; write_mmc; settings_to_mmc ;;
-		firmware-ok|writing) firmware; write_mmc; settings_to_mmc ;;
+		new|backing-up) rm -f "$FWPENDING"; backup; firmware; write_mmc; settings_to_mmc; restore_to_mmc ;;
+		backed-up) firmware; write_mmc; settings_to_mmc; restore_to_mmc ;;
+		firmware-ok|writing) firmware; write_mmc; settings_to_mmc; restore_to_mmc ;;
 		firmware-failed) fw_failed ;;
-		checking) recheck_mmc; settings_to_mmc ;;
-		written) settings_to_mmc ;;
+		checking) recheck_mmc; settings_to_mmc; restore_to_mmc ;;
+		written) settings_to_mmc; restore_to_mmc ;;
 		*) fail "This unit's install is in a state OpenFrame Flash doesn't know ($STATE)." ;;
 	esac
 	finish
 	if [ "$MODE" = "boot" ]; then
 		screen_done "${UDIR##*/}"
 		sound success
-		countdown 20 "Powering off"
-		power_off
+		off_when_stick_out
 	else
 		echo
 		echo "Done: the new system is installed on the internal memory."

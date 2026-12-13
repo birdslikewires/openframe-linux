@@ -84,6 +84,21 @@ poke bbm.img "$BBM" flip;      meta "a bit flipped in group 0's block bitmap" "$
 poke sb.img 0 sb;              meta "the superblock changed" "$T/sb.img" damaged "superblock"
 poke gd.img 1 flip;            meta "a group descriptor changed" "$T/gd.img" damaged "descriptor"
 poke data.img "$DATA" zeros;   meta "a file's data zeroed (not the metadata's to find)" "$T/data.img" ok
+# Damaged inodes are counted (of-update asks for a reinstall then); other metadata's aren't inodes
+inodes() {   # inodes <name> <image> <want: some|none>
+	local out n
+	out=$(python3 "$SRC" image "$2" 0 2>&1)
+	n=$(sed -n 's/^metadata_inodes=//p' <<< "$out")
+	local good=0
+	if [[ "$n" =~ ^[0-9]+$ ]]; then
+		if [ "$3" = some ]; then (( n > 0 )) && good=1; else (( n == 0 )) && good=1; fi
+	fi
+	if (( good )); then ok "$1: $3"; else bad "$1: wanted $3" "$out"; fi
+}
+inodes "damaged inodes counted (ORed in)" "$T/or.img" some
+inodes "damaged inodes counted (zeros)" "$T/zeros.img" some
+inodes "a bitmap isn't inodes" "$T/bbm.img" none
+inodes "a fresh root has none" "$IMG" none
 
 # The file check, on bc as installed here
 files() {   # files <name> <want rc> <what the output must say>
@@ -126,6 +141,21 @@ files "bc's records back" 0 "all as installed"
 # Everything installed here, as it is: nothing missing or damaged
 out=$(python3 "$SRC" check --files 2>&1); rc=$?
 if [ $rc = 0 ] && [[ "$out" == *"all as installed"* ]]; then ok "every package in a fresh system, as installed"; else bad "every package in a fresh system, as installed (rc $rc)" "$out"; fi
+# A damaged package the system needs to start is named critical (dash, which the shell is); bc isn't one. A check of some packages only updates the status the whole check above left
+crit() {   # crit <name> <package> <want critical=>
+	local out got
+	out=$(python3 "$SRC" check --packages "$2" 2>&1)
+	got=$(sed -n 's/^critical=//p' "$OF_VERIFY_VARDIR/status")
+	if [ "$got" = "$3" ]; then ok "$1"; else bad "$1 (critical=$got, wanted $3)" "$out"; fi
+}
+printf 'x' | dd of=/usr/bin/bc bs=1 seek=100 conv=notrunc status=none
+crit "bc damaged: not critical" bc ""
+cp -a "$T/bc.orig" /usr/bin/bc
+cp -a /usr/bin/dash "$T/dash.orig"; printf 'x' | dd of=/usr/bin/dash bs=1 seek=100 conv=notrunc status=none
+crit "dash damaged: critical" dash dash
+cp -a "$T/dash.orig" /usr/bin/dash
+crit "dash back: nothing critical" dash ""
+
 # The results can't be kept: said, and the exit code says so, with no traceback
 touch "$T/afile"
 out=$(OF_VERIFY_VARDIR="$T/afile/var" python3 "$SRC" check --files 2>&1); rc=$?

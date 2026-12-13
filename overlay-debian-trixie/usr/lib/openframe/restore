@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+## restore v26.12.1 (13th December 2026)
+##  The apps an OpenFrame had before it was reinstalled from a USB stick (recover, then OpenFrame
+##  Flash, which leaves their list in /var/lib/openframe-restore/apps.list, and their data in place),
+##  installed again once there's a network: of-restore.service, at each start while the list is
+##  there, and openframe-sprite-support's postinst. Tried for up to an hour each time; the list goes
+##  once they're all in, and the background services among them are started.
+set -u
+LIST=/var/lib/openframe-restore/apps.list
+[ -s "$LIST" ] || exit 0
+say() { echo "restore: $*"; }
+# (dpkg may still be at work: started by openframe-sprite-support's postinst, it's mid-install)
+LOCKWAIT="-o DPkg::Lock::Timeout=600"
+for i in $(seq 1 60); do
+	mapfile -t WANT < <(grep -E '^ofapp-[a-z0-9-]+$' "$LIST" | while read -r P; do
+		dpkg-query -W -f '${db:Status-Abbrev}' "$P" 2>/dev/null | grep -q '^.i' || echo "$P"; done)
+	if (( ${#WANT[@]} == 0 )); then
+		say "the apps are back"
+		rm -f "$LIST"; rmdir /var/lib/openframe-restore 2>/dev/null
+		systemctl start --no-block sprite-services.service 2>/dev/null
+		exit 0
+	fi
+	if apt-get update -q >/dev/null 2>&1 && apt-get install -y -q $LOCKWAIT "${WANT[@]}"; then
+		apt-get clean
+		continue
+	fi
+	# one at a time, for any that can't be had (gone from the Shop)
+	for P in "${WANT[@]}"; do
+		apt-get install -y -q $LOCKWAIT "$P" >/dev/null 2>&1 || { apt-cache show "$P" >/dev/null 2>&1 || { say "$P isn't in the Shop any more"; sed -i "/^$P\$/d" "$LIST"; }; }
+	done
+	apt-get clean
+	sleep 60
+done
+say "the apps couldn't all be installed again: tried again at the next start"
+exit 1
