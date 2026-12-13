@@ -136,7 +136,7 @@
 ##  the third already marked, three starts in a row haven't come up: boot.nsh clears the
 ##  screen, says the OpenFrame needs reinstalling and where to find out how, and waits,
 ##  starting nothing. That start moves ofstart3 aside (to ofagain1, up to ofagain5), so
-##  switching off and on again tries once more, five times over. The kernel's trial (above) has its two tries and the previous kernel's
+##  switching off and on again tries once more, five times over (unsaid: the page doesn't offer it, as the tries run out). The kernel's trial (above) has its two tries and the previous kernel's
 ##  within those three. A stick with its own startup.nsh starts as ever: the marks are on
 ##  the internal memory's boot volume. A boot.nsh without these lines (from before v26.12.2)
 ##  is rewritten in full.
@@ -385,9 +385,7 @@ failed_lines() {
 		"" \
 		"  Please visit this page on a computer or phone, and we'll show you how." \
 		"" \
-		"      birdslikewires.net/openframe-failure" \
-		"" \
-		"  To try again anyway, switch off and on again."
+		"      birdslikewires.net/openframe-failure"
 	printf ':ofend\n'
 }
 

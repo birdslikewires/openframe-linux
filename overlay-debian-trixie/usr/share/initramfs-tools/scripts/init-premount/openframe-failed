@@ -4,7 +4,7 @@
 # initrd and openframe.failed, rather than the system: this then says the OpenFrame needs
 # reinstalling, and where to find out how, and waits for good, never mounting the system
 # (whose damage, on the internal memory, is the likely reason). Switching off and on tries
-# the system once more.
+# the system once more, up to five times (not said here, as the tries run out).
 # The firmware's shell can't say it: its text doesn't reach the panel behind our
 # firmware's bird, and on original firmware the panel isn't driven properly until Linux's
 # display driver (gma500_gfx, in this initrd) takes it, at the panel's own refresh rate. So
@@ -68,7 +68,6 @@ at() { printf '%s[%d;%dH%s%s%s' "$E" "$1" "$2" "$3" "$4" "$RST"; }
 	at 5 4 "$WHT" "The OpenFrame couldn't start, and needs reinstalling."
 	at 7 4 "$WHT" "Please visit this page on a computer or phone, and we'll show you how."
 	at 9 8 "$LNK" "birdslikewires.net/openframe-failure"
-	at 11 4 "$YEL" "To try again anyway, switch off and on again."
 } > "$T" 2>/dev/null
 
 # Waits here for good: the system is never started
