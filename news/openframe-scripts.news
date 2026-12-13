@@ -1,3 +1,12 @@
+26.12.51	An OpenFrame whose internal memory keeps failing now asks to be reinstalled, rather than restarting every night.
+26.12.49	If the internal memory gives an error while the OpenFrame runs, we now restart and repair it, rather than freezing until switched off and on again.
+26.12.47	The nightly check of the internal memory no longer freezes an OpenFrame whose memory has a small fault.
+26.12.41	If the firmware needs writing a second time, the install's screen now simply says so.
+26.12.37	The nightly check of the internal memory gives fewer false alarms.
+26.12.36	If the OpenFrame can't start three times in a row, we now stop and show where to find help, rather than restarting over and over.
+26.12.35	If the OpenFrame's internal memory is damaged past mending, we now offer to reinstall from a USB stick, keeping your photos, settings and apps.
+26.12.35	After installing from a USB stick, the OpenFrame now waits for the stick to be taken out before powering off.
+26.12.34	A USB stick with an OpenFrame system on it is no longer shown as a music drive.
 26.12.33	The OpenFrame writes less to its internal memory during updates, and never erases any of it while it runs.
 26.12.31	The OpenFrame writes much less to its internal memory while it's idle.
 26.12.30	The OpenFrame now checks its filesystem in full each time it starts, and repairs it by itself.
