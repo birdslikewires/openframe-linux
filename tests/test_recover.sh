@@ -29,13 +29,14 @@ bad() { echo "FAIL $1"; [ -n "${2:-}" ] && sed 's/^/       /' <<< "$2" | tail -2
 cat > "$T/env.sh" <<EOF
 . "$SRC" lib
 RUNDIR="$T/run"; STATE=\$RUNDIR/state; BASELINE=\$RUNDIR/baseline; GO=\$RUNDIR/go
-RETRY=\$RUNDIR/retry; REJECTED=\$RUNDIR/rejected; W=\$RUNDIR/work
+RETRY=\$RUNDIR/retry; REJECTED=\$RUNDIR/rejected; W=\$RUNDIR/work; GONE=\$RUNDIR/baseline.gone
 OF_RECOVER_NOREBOOT=1
 sleep() { command sleep 0.02; }
 systemctl() { :; }; umount() { :; }
 root_cid() { echo testcid; }
 owner_kib() { cat "$T/kib" 2>/dev/null || echo 1000; }
 usb_disks() { cat "$T/disks" 2>/dev/null; }
+usb_serials() { cut -d' ' -f2 "$T/disks" 2>/dev/null | cut -d: -f1; }
 disk_name() { echo "Test Stick"; }
 blockdev() { echo 8000000000; }
 same_stick() { [ -n "\$SYS" ] && grep -q " \$SYS\\\$" "$T/disks" 2>/dev/null; }
@@ -116,6 +117,20 @@ if grep -qx state=waiting "$T/run/state"; then ok "  put back: not used"; else b
 echo "$STICK_B" > "$T/disks"
 want state=found && token > "$T/run/go"
 if want state=restarting; then ok "  another stick: it works"; else bad "  another stick: it works" "$(cat "$T/run/state" "$T/log")"; fi
+finish
+
+# A stick already in as the owner asks: not used, even put back at once; taken out for a few seconds
+# and put back, it counts as new (with a go-ahead of its own)
+rm -rf "$T/run" "$T"/*.calls "$T"/*.rc; echo "$STICK_A" > "$T/disks"
+bash -c ". '$T/env.sh'; run" > "$T/log" 2>&1 & RUN=$!
+want state=waiting; command sleep 0.3
+if grep -qx state=waiting "$T/run/state" && grep -qxF "SERA:pt1,fs1:8000000000" "$T/run/baseline"; then ok "a stick in before asking: not used"; else bad "a stick in before asking: not used" "$(cat "$T/run/state" "$T/log")"; fi
+: > "$T/disks"; command sleep 1; echo "${STICK_A%#5}#8" > "$T/disks"; command sleep 0.5
+if grep -qx state=waiting "$T/run/state"; then ok "  out for a moment and back: still not used"; else bad "  out for a moment and back: still not used" "$(cat "$T/run/state")"; fi
+: > "$T/disks"; command sleep 4; echo "${STICK_A%#5}#9" > "$T/disks"
+if want state=found && [ ! -s "$T/run/baseline" ]; then ok "  out for a few seconds and back: counts as new, asked about"; else bad "  out for a few seconds and back: counts as new, asked about" "$(cat "$T/run/state" "$T/run/baseline" "$T/log")"; fi
+token > "$T/run/go"
+if want state=restarting; then ok "  and used once it's chosen"; else bad "  and used once it's chosen" "$(cat "$T/run/state" "$T/log")"; fi
 finish
 
 # The stick failing as it's made ready, once: tried again, and it works

@@ -71,6 +71,11 @@ jobs:
       - name: Test reinstalling from a stick
         run: bash tests/test_recover.sh
 
+      # restore, the apps put back after a reinstall: one that won't install doesn't hold back the
+      # others' services, and is dropped at the third start; a network that goes isn't counted.
+      - name: Test putting apps back
+        run: bash tests/test_restore.sh
+
       # ssh-settings, which applies OF-BOOT/settings/ssh.txt: the password set and then
       # emptied in the file, the keys in a block of their own in authorized_keys. It needs
       # root and a user called of, so it runs in a Debian Trixie container of its own.

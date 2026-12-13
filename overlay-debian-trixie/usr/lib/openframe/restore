@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-## restore v26.12.2 (13th December 2026)
+## restore v26.12.3 (13th December 2026)
 ##  The apps an OpenFrame had before it was reinstalled from a USB stick (recover, then OpenFrame
 ##  Flash, which leaves their list in /var/lib/openframe-restore/apps.list, and their data in place),
 ##  installed again once there's a network: of-restore.service, at each start while the list is
@@ -11,8 +11,10 @@
 ##  "installing", with the app going in), so the owner sees something's happening, an update
 ##  doesn't start meanwhile, and powering off asks to wait for it. An app that won't install (in
 ##  the Shop, but failing as it goes in) is tried once a start, and after three starts it's taken
-##  off the list: the owner can install it again from the Shop. Only fetching the Shop's list is
-##  tried again, a minute apart, as the network comes.
+##  off the list: the owner can install it again from the Shop. A failure as the network goes (the
+##  Shop's list can't be fetched again straight after) doesn't count. Only fetching the Shop's list
+##  is tried again, a minute apart, as the network comes. The background services among those that
+##  are in are started all the same, though one's still to come.
 set -u
 export DEBIAN_FRONTEND=noninteractive
 LIST=/var/lib/openframe-restore/apps.list
@@ -57,8 +59,11 @@ while (( SECONDS < 3300 )); do
 	mapfile -t WANT < <(grep -E '^ofapp-[a-z0-9-]+$' "$LIST" | while read -r P; do
 		[[ "$FAILED" == *" $P "* ]] && continue
 		dpkg-query -W -f '${db:Status-Abbrev}' "$P" 2>/dev/null | grep -q '^.i' || echo "$P"; done)
-	if (( ${#WANT[@]} == 0 )) && [ "$FAILED" != " " ]; then
+	if (( ${#WANT[@]} == 0 )) && [ "$FAILED" != " " ] &&
+		grep -E '^ofapp-[a-z0-9-]+$' "$LIST" | while read -r P; do [[ "$FAILED" == *" $P "* ]] && echo "$P"; done | grep -q .; then
 		say "the apps that wouldn't install are tried again at the next start"
+		# (those that are in, Lyrion, say, running meanwhile)
+		systemctl start --no-block sprite-services.service 2>/dev/null
 		exit 1
 	fi
 	if (( ${#WANT[@]} == 0 )); then
@@ -78,7 +83,12 @@ while (( SECONDS < 3300 )); do
 	for P in "${WANT[@]}"; do
 		busy "$P"
 		apt-get install -y -q $LOCKWAIT "$P" && continue
-		# one that can't be had: gone from the Shop (the list fetched, without it)?
+		# the network gone as it went in: not the app's fault, so not counted (the Shop again, as it comes)
+		if ! apt-get update -q -o APT::Update::Error-Mode=any >/dev/null 2>&1; then
+			say "the Shop can't be reached any more: $P is tried again as it comes back"
+			continue 2
+		fi
+		# one that can't be had: gone from the Shop (the list fetched again, without it)?
 		if ! apt-cache policy "$P" 2>/dev/null | grep -q "https\?://$APPS"; then
 			say "$P isn't in the Shop any more"; sed -i "/^$P\$/d" "$LIST"; continue
 		fi

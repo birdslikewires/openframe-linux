@@ -57,6 +57,7 @@ set -u
 RUNDIR=/run/of-recover
 STATE=$RUNDIR/state
 BASELINE=$RUNDIR/baseline   # the drives plugged in when the owner first asked: never used
+GONE=$RUNDIR/baseline.gone   # those of them not seen since (forget_gone): "ID since"
 GO=$RUNDIR/go
 RETRY=$RUNDIR/retry         # the owner's Try again, while the network's away
 REJECTED=$RUNDIR/rejected   # sticks that didn't keep what was written to them: never again
@@ -172,6 +173,7 @@ disk_name() {
 find_stick() {
 	local D ID SP SIZE SMALL=""
 	[ -r "$BASELINE" ] || return 0   # (never every drive, for want of knowing which were there)
+	forget_gone
 	while read -r D ID SP; do
 		[ -n "$D" ] || continue
 		grep -qxF -- "$ID" "$BASELINE" && continue
@@ -182,6 +184,38 @@ find_stick() {
 	done < <(usb_disks)
 	[ -n "$SMALL" ] && echo "small $SMALL"
 	return 0
+}
+
+# A drive of the baseline taken out is dropped from it, so putting it back counts as putting a
+# stick in (the owner who put it in before asking is told to): once its serial's been on no USB
+# drive at all for 3 s, never for a moment's going (a drive reset by the kernel comes straight
+# back). Each still has to be chosen, by its name, before anything's written.
+# (the serials of the drives there now, as usb_disks gives them, however far udev's got with them)
+usb_serials() {
+	local B
+	for B in /sys/block/sd*; do
+		[ -e "$B" ] || continue
+		udevadm info --query=property --name="${B##*/}" 2>/dev/null | sed -n 's/^ID_SERIAL=//p' | tr -d '[:space:]'; echo
+	done
+}
+forget_gone() {
+	local ID NOW B KEEP=() SERIALS
+	NOW=$(date +%s)
+	SERIALS=" $(usb_serials | tr '\n' ' ') "
+	while read -r ID; do
+		[ -n "$ID" ] || continue
+		if [[ "$SERIALS" == *" ${ID%%:*} "* ]]; then
+			awk -v i="$ID" '$1 != i' "$GONE" > "$GONE.new" 2>/dev/null; mv -f "$GONE.new" "$GONE" 2>/dev/null
+		else
+			B=$(awk -v i="$ID" '$1 == i { print $2 }' "$GONE" 2>/dev/null)
+			if [ -z "$B" ]; then echo "$ID $NOW" >> "$GONE"
+			elif (( NOW - B >= 3 )); then say "a drive plugged in before was taken out: it counts as new if it's put back"; continue
+			fi
+		fi
+		KEEP+=("$ID")
+	done < "$BASELINE"
+	(( ${#KEEP[@]} == $(grep -c . "$BASELINE") )) && return 0
+	{ (( ${#KEEP[@]} )) && printf '%s\n' "${KEEP[@]}"; } > "$BASELINE.new"; mv -f "$BASELINE.new" "$BASELINE"
 }
 
 # The owner's things as they'll go on the stick (the folders prepare_stick takes), in KiB: an
@@ -394,7 +428,8 @@ prepare_stick() {
 		[ "$(printf '%s\n' "$(flash_version "$F")" "$(flash_version /usr/lib/openframe/flash/flash)" | sort -V | tail -1)" = "$(flash_version /usr/lib/openframe/flash/flash)" ]; then
 		say "the image's OpenFrame Flash ($(flash_version "$F")) is older than ours ($(flash_version /usr/lib/openframe/flash/flash)): ours goes on the stick"
 		# (ours is read from the damaged memory: only if bash can read it all)
-		bash -n /usr/lib/openframe/flash/flash && cp /usr/lib/openframe/flash/flash "$F.new" && mv -f "$F.new" "$F" || { say "couldn't put our OpenFrame Flash on the stick"; return 1; }
+		bash -n /usr/lib/openframe/flash/flash || { say "couldn't read our OpenFrame Flash from the internal memory"; return 1; }
+		cp /usr/lib/openframe/flash/flash "$F.new" && mv -f "$F.new" "$F" || { say "couldn't put our OpenFrame Flash on the stick"; return 2; }
 	fi
 	R="$W/root/$FLASHSTATE/restore/$CID"
 	rm -rf "$R"; mkdir -p "$R"
@@ -403,11 +438,16 @@ prepare_stick() {
 	# rebuilt, and may be big (Lyrion's), so it never goes.
 	KEEP=()
 	for F in "${OWNER[@]}"; do [ -e "/$F" ] && KEEP+=("$F"); done
-	U=0
+	U=0; rm -f "$W/tar.md5"
 	if (( ${#KEEP[@]} )); then
-		tar -C / -cf "$R/restore.tar" --ignore-failed-read --warning=no-file-changed \
-			--no-wildcards-match-slash --exclude='var/lib/private/sprite-apps/*/cache' "${KEEP[@]}" 2> "$W/tar.err"
-		(( $? <= 1 )) || { say "couldn't write the owner's files to the stick: $(tail -1 "$W/tar.err")"; return 2; }
+		# (its sum taken from what's written, as it's written: read from the stick after, it could
+		# be the stick's own idea of it, once the memory's let go of what was written)
+		tar -C / -cf - --ignore-failed-read --warning=no-file-changed \
+			--no-wildcards-match-slash --exclude='var/lib/private/sprite-apps/*/cache' "${KEEP[@]}" 2> "$W/tar.err" |
+			tee "$R/restore.tar" | md5sum > "$W/tar.md5"
+		local -a PS=("${PIPESTATUS[@]}")
+		(( PS[0] <= 1 )) || { say "couldn't read the owner's files: $(tail -1 "$W/tar.err")"; return 1; }
+		(( PS[1] == 0 )) || { say "couldn't write the owner's files to the stick"; return 2; }
 		U=$(grep -c -e 'Cannot open' -e 'Read error' -e 'Cannot stat' -e 'Cannot read' "$W/tar.err")
 		(( U )) && say "$U of the owner's files couldn't be read from the internal memory: left out"
 	fi
@@ -427,7 +467,9 @@ prepare_stick() {
 	fi
 	{ echo "from=$(cat /etc/hostname 2>/dev/null)"; echo "made=$(date '+%F %T')"; echo "image=${URL##*/}"; echo "unreadable=$U"; } > "$R/info.txt"
 	sync
-	sums "$R" "$W/root.md5" || return 1
+	# (the small files' sums as they're still in memory, just written; the tar's as it went)
+	( cd "$R" && find . -type f ! -path ./restore.tar -exec md5sum {} + ) > "$W/root.md5" || return 2
+	[ ! -s "$W/tar.md5" ] || echo "$(cut -d' ' -f1 "$W/tar.md5")  ./restore.tar" >> "$W/root.md5"
 	read_back "$W/root" "$FLASHSTATE/restore/$CID" "$W/root.md5" "$P2" ext4 || { say "the owner's things didn't read back from the stick as they were written"; return 2; }
 
 	# Then OF-BOOT: this unit's settings, and flash.txt
@@ -450,7 +492,7 @@ prepare_stick() {
 	set_key "$W/boot/settings/flash.txt" flash=yes && set_key "$W/boot/settings/flash.txt" "backup=$BK" &&
 		set_key "$W/boot/settings/flash.txt" "firmware=$FW" || return 2
 	sync
-	sums "$W/boot/settings" "$W/boot.md5" || return 1
+	sums "$W/boot/settings" "$W/boot.md5" || return 2
 	read_back "$W/boot" settings "$W/boot.md5" "$P1" vfat || { say "the settings didn't read back from the stick as they were written"; return 2; }
 	sync
 }
@@ -546,7 +588,7 @@ run() {
 	trap on_stop TERM INT
 	trap on_exit EXIT
 	mkdir -p "$RUNDIR"
-	echo $$ > "$RUNDIR/pid"   # (Sprite's dialog knows by it that we're still going)
+	echo $$ > "$RUNDIR/pid.new" && mv -f "$RUNDIR/pid.new" "$RUNDIR/pid"   # (Sprite's dialog knows by it that we're still going)
 	# What's plugged in as the owner first asks (kept till the OpenFrame restarts, so asking again,
 	# after a stick's been written and failed, say, still knows which drives were there before)
 	if [ ! -e "$BASELINE" ]; then
