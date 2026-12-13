@@ -802,6 +802,9 @@ fail() {
 	elif [ "$MODE" = "boot" ]; then
 		mkdir -p "$RUNDIR" && touch "$HOLD"
 		screen_stopped "$WHY" "${2:-Nothing was written to the internal memory.}"
+		# (nothing over it once we've gone: systemd's status lines off, as message has them, and
+		# the kernel's messages too, which a failing stick or memory might otherwise put there)
+		[ -n "${OF_FLASH_TEST_NOPOWEROFF:-}" ] || dmesg -n 1 2>/dev/null
 		sound failure
 	else
 		echo
