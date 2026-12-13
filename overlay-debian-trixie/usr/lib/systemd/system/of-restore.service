@@ -6,9 +6,9 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-Type=oneshot
+# (not oneshot: the system's start isn't held up while it waits for the network)
+Type=exec
 ExecStart=/usr/lib/openframe/restore
-TimeoutStartSec=75min
 
 [Install]
 WantedBy=multi-user.target

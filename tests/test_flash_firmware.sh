@@ -141,5 +141,50 @@ else
 	FAILS=$((FAILS + 1))
 fi
 
+# The firmware step as a whole (firmware: the check, then the update if one's needed), with and
+# without firmware=keep in flash.txt (recover's, for original firmware its owner hasn't chosen to
+# replace, or firmware we don't know): with it, nothing's written whatever the check says, and the
+# install carries on, even on firmware the check doesn't recognise.
+cat > "$T/run2.sh" <<'EOF2'
+#!/bin/bash
+T=$1
+. "$T/lib.sh"
+MODE=boot; SCREEN=1; P_DRAWN=""; TTY="$T/tty"
+W="$T/w"; mkdir -p "$W"; UDIR="$T/unit"; BUNDLEINFO="$T/info"; echo name=test-image > "$BUNDLEINFO"
+RUNDIR="$T/run"; HOLD="$RUNDIR/hold"; FW_DUMPS="$T/dumps/of-firmware-update."; FLASHTXT="$T/flash.txt"
+FWUPDATE="$T/chk"
+OF_FLASH_TEST_NOPOWEROFF=1
+sound() { :; }; cleanup() { :; }; console_hush() { :; }; plymouth() { false; }
+fw_update() { echo "WOULD UPDATE"; exit 0; }
+firmware
+echo "CARRIED ON"
+EOF2
+# case2 <name> <check's exit> <flash.txt's firmware=, or ""> <want: carry-on | update | stop>
+case2() {
+	local name=$1 rc=$2 fw=$3 want=$4 out got
+	rm -rf "$T/unit" "$T/run"; mkdir -p "$T/unit"; : > "$T/tty"
+	echo "state=backed-up" > "$T/unit/info.txt"
+	printf '#!/bin/bash\necho "of-firmware-update: checked"\nexit %s\n' "$rc" > "$T/chk"; chmod +x "$T/chk"
+	printf 'flash=yes\r\nbackup=yes\r\n' > "$T/flash.txt"
+	[ -n "$fw" ] && printf 'firmware = %s\r\n' "$fw" >> "$T/flash.txt"
+	out=$(timeout 60 bash "$T/run2.sh" "$T" 2>&1)
+	if grep -q "WOULD UPDATE" <<< "$out"; then got=update
+	elif grep -q "CARRIED ON" <<< "$out"; then got=carry-on
+	elif grep -q "^stopped=" "$T/unit/info.txt"; then got=stop
+	else got="nothing (timed out?)"; fi
+	if [ "$got" = "$want" ]; then echo "ok   $name: $got"
+	else echo "FAIL $name: $got (want $want)"; sed 's/^/       /' <<< "$out" | tail -8; FAILS=$((FAILS + 1)); fi
+}
+case2 "current"                                  0 ""    carry-on
+case2 "needs updating"                           5 ""    update
+case2 "not recognised"                           3 ""    stop
+case2 "firmware=keep, current"                   0 keep  carry-on
+case2 "firmware=keep, needs updating: left"      5 Keep  carry-on
+case2 "firmware=keep, not recognised: left"      3 keep  carry-on
+case2 "firmware=keep, check failed: left"        1 keep  carry-on
+grep -q "left as it is: firmware=keep" "$T/unit/info.txt" && echo "ok   info.txt says it was left as it is" ||
+	{ echo "FAIL info.txt doesn't say it was left as it is"; FAILS=$((FAILS + 1)); }
+case2 "firmware=yes, needs updating"             5 yes   update
+
 [ $FAILS = 0 ] && echo "All passed." || echo "$FAILS failed."
 exit $FAILS

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## flash v26.12.1 (13th December 2026)
+## flash v26.12.2 (13th December 2026)
 ##  Installs this system onto an OpenFrame's internal memory (MMC), with the firmware
 ##  brought up to date, after backing up what the unit had. Run as 'of-flash boot' by
 ##  of-flash.service at every boot, and 'of-flash flash|backup|status|clean' by hand.
@@ -35,7 +35,10 @@
 ##       next start, and nothing below needs it. A write that won't verify is tried
 ##       again, up to ten times, never left meanwhile; after that the chip may be failing,
 ##       and we stop there (state firmware-failed) and say so. Firmware it doesn't
-##       recognise is never touched: we stop.
+##       recognise is never touched: we stop. With firmware=keep in flash.txt (recover puts it
+##       there for a unit on original firmware its owner hasn't chosen to replace, or firmware
+##       we don't recognise), the firmware is left as it is, whatever the check says, and we
+##       carry on: the unit started its own system from the internal memory on it.
 ##    4. Write the image to the MMC and read it back (three tries). A restart during
 ##       the read-back checks it again rather than writing it again.
 ##    5. Put the kept settings into the MMC's OF-BOOT/settings (all but flash.txt). From a
@@ -393,10 +396,17 @@ to_go() {
 # usual): the whole working screen, drawn afresh.
 phase() {
 	[ -n "$SCREEN" ] || return 0
-	local i S=0 R MARK COL OUT FW MAC
 	P_ID="$1"; P_LABEL="${2:-${PH_LABEL[$1]}}"; P_T0=$(uptime_s)
-	S=${PH_STEP[$P_ID]}
 	[ -n "$P_DRAWN" ] || { panel_clear; P_DRAWN=1; }
+	panel_draw
+	progress 0 1
+}
+
+# The working screen for the phase there is (P_ID), drawn afresh, with its blank rows cleared
+# (blank_rows, below).
+panel_draw() {
+	local i S=0 R MARK COL OUT FW MAC
+	S=${PH_STEP[$P_ID]}
 	OUT=$(band "$B_BLU" "$(kv "$BUNDLEINFO" name)")
 	OUT+=$(at $R_INTRO 4 "Installing a new system onto this OpenFrame's internal memory." "$C_WHT" 1)
 	if [ "$P_ID" = "fwupdate" ]; then
@@ -423,14 +433,35 @@ phase() {
 	[ -n "$FW_WRITTEN" ] && FW="$FW, $FW_WRITTEN from the next start"
 	MAC=$(cat /var/lib/of-netplan/lan.mac 2>/dev/null)
 	OUT+=$(at $R_FOOT 4 "${MAC:+MAC: ${MAC^^}   }Firmware: ${FW:-unknown}" "$C_GRY" 1)
+	OUT+=$(blank_rows)
 	tty_out "$OUT"
-	progress 0 1
+}
+
+# The working screen's rows that have nothing on them, cleared: a line something else put on
+# the console (systemd's status lines, before its signal to stop them has landed) is gone.
+# progress (below) sends it every few seconds. Only those rows: clearing a row that's already
+# blank changes nothing on the screen, where drawing the rest again made it flicker.
+P_BLANKED=0
+blank_rows() {
+	local i R S=${PH_STEP[$P_ID]} USED=" "
+	USED+="$R_INTRO $((R_INTRO + 1)) $R_SEP $R_ALL $R_FOOT "
+	for i in "${!STEPS[@]}"; do
+		R=$(step_row $i); USED+="$R "
+		# a step's working line, and the one under it, have something on them while it's
+		# the step under way (and the firmware's blocks, once it's done)
+		(( i == S )) && USED+="$((R + 1)) $((R + 2)) "
+	done
+	(( S > ${PH_STEP[fw]} )) && USED+="$(( $(step_row ${PH_STEP[fw]}) + 2 )) "
+	for ((R = BAND_ROWS + 1; R <= 30; R++)); do
+		[[ "$USED" == *" $R "* ]] || printf '\033[%d;1H\033[2K' "$R"
+	done
 }
 
 # How the current phase is getting on: $1 of $2 (bytes, say).
 progress() {
 	[ -n "$SCREEN" ] && [ -n "$P_ID" ] || return 0
 	console_hush
+	if (( $(uptime_s) - P_BLANKED >= 5 )); then P_BLANKED=$(uptime_s); tty_out "$(blank_rows)"; fi
 	local F R OUT EL LEFT DONE=0 ALL=0 AFTER=0 SEEN="" p
 	F=$(( $2 > 0 ? $1 * 1000 / $2 : 0 )); (( F > 1000 )) && F=1000
 	EL=$(( $(uptime_s) - P_T0 ))
@@ -499,11 +530,19 @@ message() {
 
 # The message screens. The unit's folder goes on a line of its own, without a full
 # stop after it. Done: $1 the unit's folder.
+# ($2 "hold": nothing switches it off once the stick's out, hold_page)
 screen_done() {
-	message "$B_GRN" "Done" "${C_LGN}√  ${C_WHT}The new system is installed on the internal memory." "" \
-		"${C_GRY}Backups:  $(backups_at "$1")" "" \
-		"${C_WHT}Remove the stick, and the OpenFrame switches off." \
-		"Then switch it on again to start the new system."
+	if [ "${2:-}" = hold ]; then
+		message "$B_GRN" "Done" "${C_LGN}√  ${C_WHT}The new system is installed on the internal memory." "" \
+			"${C_GRY}Backups:  $(backups_at "$1")" "" \
+			"${C_WHT}Remove the stick, then switch the OpenFrame off and on again" \
+			"to start the new system."
+	else
+		message "$B_GRN" "Done" "${C_LGN}√  ${C_WHT}The new system is installed on the internal memory." "" \
+			"${C_GRY}Backups:  $(backups_at "$1")" "" \
+			"${C_WHT}Remove the stick, and the OpenFrame switches off." \
+			"Then switch it on again to start the new system."
+	fi
 }
 
 # Already installed: $1 the unit's folder from then (its name starts with when).
@@ -512,10 +551,16 @@ screen_already() {
 	if [[ "$1" =~ ^([0-9]{8})-([0-9]{2})([0-9]{2}) ]]; then
 		WHEN=$(date -d "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}:${BASH_REMATCH[3]}" '+ on %-d %B %Y at %H:%M' 2>/dev/null)
 	fi
-	if [ "$BACKUPDIR" = "$BACKUPMNT" ]; then
+	if [ "$BACKUPDIR" = "$BACKUPMNT" ] && [ "${2:-}" = hold ]; then
 		message "$B_BRN" "Already installed" "This OpenFrame was installed from this stick$WHEN." "" \
 			"${C_GRY}Backups:  $(backups_at "$1")" "" \
-			"Remove the stick to start the new system." "" \
+			"Remove the stick, then switch the OpenFrame off and on again to start the new system." "" \
+			"To install again, set flash=again in the stick's settings/flash.txt."
+	elif [ "$BACKUPDIR" = "$BACKUPMNT" ]; then
+		message "$B_BRN" "Already installed" "This OpenFrame was installed from this stick$WHEN." "" \
+			"${C_GRY}Backups:  $(backups_at "$1")" "" \
+			"Remove the stick, and the OpenFrame switches off. Then switch it on again to start" \
+			"the new system." "" \
 			"To install again, set flash=again in the stick's settings/flash.txt."
 	else
 		message "$B_BRN" "Already installed" "This OpenFrame was installed from this stick$WHEN." "" \
@@ -579,6 +624,11 @@ install_mode() {
 
 # backup=: "no" (or off, false, 0) leaves the internal memory's backup out; anything
 # else, or no backup= line, backs it up.
+# firmware=keep in flash.txt: the firmware's left as it is (see the notes at the top)
+fw_keep() {
+	[ "$(flash_setting firmware)" = keep ]
+}
+
 backup_mode() {
 	case "$(flash_setting backup)" in
 		no|off|false|0) echo no ;;
@@ -794,40 +844,101 @@ power_off() {
 # pulled (the internal memory's are unmounted already), and the wait is the shell's own: a read
 # on a pipe of our own for a second at a time, and a look for the stick's disk in /sys. If the
 # copy won't run, it's the countdown and switching off as before.
-off_when_stick_out() {
-	local D X="$RUNDIR/off" M
-	if [ -n "${OF_FLASH_TEST_NOPOWEROFF:-}" ]; then
-		log "test: would wait for the stick to come out, then switch off"
-		return 0
-	fi
+# Ready to switch off once the stick's taken out (off_wait, below): what that takes (systemctl,
+# bash and what they load) copied into RAM, and tried, before the last page shows, as nothing more
+# can be read from a stick that's gone. False if it couldn't be.
+OFF_D=""
+off_ready() {
+	local D X="$RUNDIR/off" LD=/lib/ld-linux.so.2 LIBS WHY=""
+	[ -n "${OF_FLASH_TEST_NOPOWEROFF:-}" ] && return 0
 	D=$(root_disk); D=${D##*/}
 	mkdir -p "$X"
-	# shellcheck disable=SC2046
-	if [ -z "$D" ] || [ ! -e "/sys/block/$D" ] ||
-		! cp -L /usr/bin/systemctl $(ldd /usr/bin/systemctl | grep -o '/[^ ]*') "$X/" 2>/dev/null ||
-		! "$X/ld-linux.so.2" --library-path "$X" "$X/systemctl" --version >/dev/null 2>&1; then
-		log "couldn't make ready to switch off without the stick: switching off now"
-		countdown 20 "Powering off"
-		power_off
-		return
+	# a memory filesystem of its own, as /run may not let programs start from it (noexec)
+	mountpoint -q "$X" || mount -t tmpfs -o size=64m,mode=0700 of-flash-off "$X" 2>/dev/null
+	LIBS=$( { "$LD" --list /usr/bin/systemctl; "$LD" --list /usr/bin/bash; } 2>/dev/null | grep -o '/[^ :]*' | sort -u)
+	# shellcheck disable=SC2086
+	if [ -z "$D" ] || [ ! -e "/sys/block/$D" ]; then WHY="the stick's disk wasn't found ($D)"
+	elif ! mountpoint -q "$X"; then WHY="$X couldn't be mounted"
+	elif [ -z "$LIBS" ]; then WHY="the programs' libraries couldn't be listed"
+	elif ! cp -L /usr/bin/systemctl /usr/bin/bash $LIBS "$X/" 2>/dev/null; then WHY="couldn't copy them to $X"
+	elif ! "$X/ld-linux.so.2" --library-path "$X" "$X/systemctl" --version >/dev/null 2>&1; then WHY="systemctl wouldn't run from $X"
+	elif ! LC_ALL=C "$X/ld-linux.so.2" --library-path "$X" "$X/bash" --norc --noprofile -c ':' >/dev/null 2>&1; then WHY="bash wouldn't run from $X"
 	fi
-	log "done: switching off once the stick ($D) is taken out"
-	# Nothing more over the last page: the timers stopped (they'd fail on a read-only system, and
-	# systemd would say so on the screen), systemd's status lines off (SIGRTMIN+21), and the
-	# kernel's messages (the stick's disk errors as it goes) kept off the console
+	if [ -n "$WHY" ]; then
+		log "couldn't make ready to switch off without the stick: $WHY"
+		return 1
+	fi
+	OFF_D=$D
+	log "switching off once the stick ($D) is taken out"
+	quiet_last_page
+	return 0
+}
+
+# Nothing more over the last page: the timers stopped (they'd fail on a read-only system, and
+# systemd would say so on the screen), systemd's status lines off (SIGRTMIN+21), and the
+# kernel's messages (the stick's disk errors as it goes) kept off the console
+quiet_last_page() {
 	# shellcheck disable=SC2046
 	systemctl stop $(systemctl list-units --type=timer --plain --no-legend 2>/dev/null | awk '{ print $1 }') 2>/dev/null
 	kill -s SIGRTMIN+21 1 2>/dev/null
 	dmesg -n 1 2>/dev/null
+}
+
+# The stick ready to be taken out ($1 its disk, /dev/sda): everything on it but the root unmounted
+# (lazily if it's busy), so systemd has nothing to unmount as it goes, which it would fail to do and
+# say so on the screen; and the root read-only, so taking it out loses nothing.
+stick_release() {
+	local M
 	sync
-	# the stick's file systems, the root last (what's still writing to it carries on read-only)
-	for M in $(findmnt -rn -o TARGET,SOURCE | awk -v d="/dev/$D" 'index($2, d) == 1 { print $1 }' | sort -r); do
-		mount -o remount,ro "$M" 2>/dev/null
+	for M in $(findmnt -rn -o TARGET,SOURCE | awk -v d="$1" 'index($2, d) == 1 { print $1 }' | sort -r); do
+		if [ "$M" = / ]; then
+			mount -o remount,ro / 2>/dev/null || log "the stick's system couldn't be made read-only"
+		else
+			umount "$M" 2>/dev/null || umount -l "$M" 2>/dev/null || log "$M couldn't be unmounted"
+		fi
 	done
 	sync
+}
+
+# The last page stays for good, when there's no switching off once the stick's out (off_ready
+# failed): the stick's filesystems read-only, so taking it out loses nothing, and the page says
+# to switch off and on. Nothing here starts a program from the stick again (bash's own read
+# waits), so the stick going doesn't end it.
+hold_page() {
+	local D
+	if [ -n "${OF_FLASH_TEST_NOPOWEROFF:-}" ]; then
+		log "test: would hold this page for good"
+		return 0
+	fi
+	log "holding this page: the owner takes the stick out and switches off and on"
+	quiet_last_page
+	D=$(root_disk)
+	stick_release "$D"
 	exec 9<> <(:)
-	while [ -e "/sys/block/$D" ]; do read -r -t 1 -u 9 _ || :; done
-	"$X/ld-linux.so.2" --library-path "$X" "$X/systemctl" poweroff --force --force
+	while :; do read -r -t 3600 -u 9 _ || :; done
+}
+
+# Switches off once the stick (OFF_D) is taken out: its file systems made read-only first (the
+# root last), then the wait, from the RAM copy of bash, with builtins only: gone from /sys, or
+# with no size (a card reader's card taken out). Never returns.
+off_wait() {
+	local M X="$RUNDIR/off"
+	if [ -n "${OF_FLASH_TEST_NOPOWEROFF:-}" ]; then
+		log "test: would wait for the stick to come out, then switch off"
+		return 0
+	fi
+	stick_release "/dev/$OFF_D"
+	# shellcheck disable=SC2016
+	LC_ALL=C exec "$X/ld-linux.so.2" --library-path "$X" "$X/bash" --norc --noprofile -c '
+		D=$1 X=$2
+		exec 9<> <(:)
+		while [ -e "/sys/block/$D" ]; do
+			S=0; read -r S < "/sys/block/$D/size" 2>/dev/null
+			[ "$S" = 0 ] && break
+			read -r -t 1 -u 9 _ || :
+		done
+		"$X/ld-linux.so.2" --library-path "$X" "$X/systemctl" poweroff --force --force
+		while :; do read -r -t 60 -u 9 _ || :; done' off "$OFF_D" "$X"
 }
 
 ## The steps.
@@ -1263,6 +1374,13 @@ firmware() {
 	[ -x "$FWUPDATE" ] || fail "The firmware updater isn't installed (openframe-firmware)."
 	OUT=$("$FWUPDATE" --check 2>&1); RC=$?
 	log "$OUT"
+	if fw_keep && [ "$RC" != 0 ]; then
+		log "firmware=keep: the firmware's left as it is (check exit $RC)"
+		kv_set "$UDIR/info.txt" firmware_after "$(cat /sys/class/dmi/id/bios_version 2>/dev/null) ($(cat /sys/class/dmi/id/bios_vendor 2>/dev/null), left as it is: firmware=keep)"
+		kv_set "$UDIR/info.txt" state firmware-ok
+		FW_DONE_ROW=$(at $(( $(step_row ${PH_STEP[fw]}) + 2 )) 10 "Nothing to write: the firmware stays as it is." "$C_GRY" 1)
+		return 0
+	fi
 	case $RC in
 		0)
 			kv_set "$UDIR/info.txt" firmware_after "$(cat /sys/class/dmi/id/bios_version 2>/dev/null) ($(cat /sys/class/dmi/id/bios_vendor 2>/dev/null))"
@@ -1423,20 +1541,61 @@ settings_to_mmc() {
 # it starts; /var/lib/sprite-services), and the list of its apps, which of-restore installs again.
 # The users and the group are the new system's, by name. Once it's all in, it's taken off the
 # stick: the owner's photos aren't left on it.
+# The owner's way in over SSH, as recover kept it ($1, its login folder) put back into the new
+# system ($2, its root): "of"'s password (hashed, as the system keeps it), its keys, and the unit's
+# own host keys (so a computer that knew it doesn't take it for another, and of-ssh-keys makes
+# none). The SSH server then starts, as someone can log in.
+login_to_mmc() {
+	local L=$1 M=$2 H OU OH K
+	[ -d "$L" ] || return 0
+	H=$(cat "$L/of.hash" 2>/dev/null)
+	if [[ "$H" == \$* ]] && grep -q '^of:' "$M/etc/shadow"; then
+		awk -F: -v OFS=: -v h="$H" '$1 == "of" { $2 = h } { print }' "$M/etc/shadow" > "$M/etc/shadow.new" &&
+			chmod --reference="$M/etc/shadow" "$M/etc/shadow.new" && chown --reference="$M/etc/shadow" "$M/etc/shadow.new" &&
+			mv -f "$M/etc/shadow.new" "$M/etc/shadow" || { rm -f "$M/etc/shadow.new"; log "restore: of's password couldn't be put back"; }
+	fi
+	OU=$(awk -F: '$1 == "of" { print $3 ":" $4 }' "$M/etc/passwd")
+	OH=$(awk -F: '$1 == "of" { print $6 }' "$M/etc/passwd")
+	if [ -s "$L/authorized_keys" ] && [ -n "$OU" ] && [ -d "$M$OH" ]; then
+		mkdir -p "$M$OH/.ssh" && cp "$L/authorized_keys" "$M$OH/.ssh/authorized_keys" &&
+			chown "$OU" "$M$OH/.ssh" "$M$OH/.ssh/authorized_keys" && chmod 700 "$M$OH/.ssh" && chmod 600 "$M$OH/.ssh/authorized_keys" ||
+			log "restore: of's SSH keys couldn't be put back"
+	fi
+	for K in "$L"/ssh_host_*_key; do
+		[ -s "$K" ] && [ -s "$K.pub" ] || continue
+		install -m 600 -o 0 -g 0 "$K" "$M/etc/ssh/${K##*/}" && install -m 644 -o 0 -g 0 "$K.pub" "$M/etc/ssh/${K##*/}.pub" ||
+			log "restore: the host key ${K##*/} couldn't be put back"
+	done
+	return 0
+}
+
 restore_to_mmc() {
-	local R="$STATEDIR/restore/$CID" P2 M="$RUNDIR/mmcroot" G U
+	local R="$STATEDIR/restore/$CID" P2 M="$RUNDIR/mmcroot" G U NEED ROOM
 	[ -d "$R" ] || return 0
 	phase restore
+	# Never in the way of the new system: what goes wrong here is said, and the bundle stays on
+	# the stick (the photos with it), and the install still finishes
 	P2=$(lsblk -l -n -p -o NAME "$MMC" | sed -n 3p)
-	[ -b "$P2" ] || fail "The new system's root didn't appear." \
-		"The new system is installed, without this unit's photos and settings. Leave the stick in to try again."
 	mkdir -p "$M"
-	mount -t ext4 -o rw,noatime "$P2" "$M" || fail "The new system's root wouldn't mount." \
-		"The new system is installed, without this unit's photos and settings. Leave the stick in to try again."
-	if [ -f "$R/restore.tar" ] && ! tar -C "$M" -xpf "$R/restore.tar" --numeric-owner; then
+	if [ ! -b "$P2" ] || ! mount -t ext4 -o rw,noatime "$P2" "$M"; then
+		log "restore: the new system's root wouldn't mount: the photos and settings stay on the stick"
+		kv_set "$UDIR/info.txt" restored "no: the new system's root wouldn't mount"
+		return 0
+	fi
+	# (the new root hasn't grown to fill the memory yet: its first start does that)
+	NEED=$(( $(stat -c %s "$R/restore.tar" 2>/dev/null || echo 0) + 32 * 1048576 ))
+	ROOM=$(df -B1 --output=avail "$M" | tail -1)
+	if [ -f "$R/restore.tar" ] && (( ROOM < NEED )); then
+		log "restore: no room for this unit's things ($NEED bytes, $ROOM free): they stay on the stick"
 		umount "$M"
-		fail "This unit's photos and settings couldn't be put back." \
-			"The new system is installed. Leave the stick in to try again."
+		kv_set "$UDIR/info.txt" restored "no: no room ($NEED bytes, $ROOM free)"
+		return 0
+	fi
+	if [ -f "$R/restore.tar" ] && ! tar -C "$M" -xpf "$R/restore.tar" --numeric-owner; then
+		log "restore: this unit's things couldn't all be put back: they stay on the stick"
+		sync; umount "$M"
+		kv_set "$UDIR/info.txt" restored "no: they couldn't all be put back"
+		return 0
 	fi
 	G=$(awk -F: '$1 == "media" { print $3 }' "$M/etc/group")
 	if [ -d "$M/media/internal" ] && [ -n "$G" ]; then
@@ -1446,6 +1605,7 @@ restore_to_mmc() {
 	fi
 	U=$(awk -F: '$1 == "sprite" { print $3 ":" $4 }' "$M/etc/passwd")
 	[ -d "$M/var/lib/sprite" ] && [ -n "$U" ] && chown -R "$U" "$M/var/lib/sprite"
+	login_to_mmc "$R/login" "$M"
 	if [ -s "$R/apps.list" ]; then
 		mkdir -p "$M/var/lib/openframe-restore"
 		cp "$R/apps.list" "$M/var/lib/openframe-restore/apps.list"
@@ -1524,9 +1684,15 @@ run_unit() {
 	esac
 	finish
 	if [ "$MODE" = "boot" ]; then
-		screen_done "${UDIR##*/}"
-		sound success
-		off_when_stick_out
+		if off_ready; then
+			screen_done "${UDIR##*/}"
+			sound success
+			off_wait
+		else
+			screen_done "${UDIR##*/}" hold
+			sound success
+			hold_page
+		fi
 	else
 		echo
 		echo "Done: the new system is installed on the internal memory."
@@ -1535,17 +1701,27 @@ run_unit() {
 	fi
 }
 
-# The unit is already done: say so, and switch off (at boot).
+# The unit is already done: say so, and hold that until the stick's taken out, then switch off
+# (at boot). A stick in use as a system starts its own instead.
 already() {
 	local D
 	D=$(unit_dir "$CID" done)
 	if [ "$MODE" = "boot" ]; then
-		screen_already "${D##*/}"
-		sound success
 		# A stick in use as a system (no OF-BACKUP) is this unit's system too: it starts.
-		[ "$BACKUPDIR" = "$BACKUPMNT" ] || start_own_system
-		countdown 60 "Powering off"
-		power_off
+		if [ "$BACKUPDIR" != "$BACKUPMNT" ]; then
+			screen_already "${D##*/}"
+			sound success
+			start_own_system
+		fi
+		if off_ready; then
+			screen_already "${D##*/}"
+			sound success
+			off_wait
+		else
+			screen_already "${D##*/}" hold
+			sound success
+			hold_page
+		fi
 		exit 0
 	fi
 	echo "This OpenFrame has already been installed from this stick (${D##*/})."

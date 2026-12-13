@@ -151,20 +151,27 @@ stop() {    # stop <name> <OF-BACKUP: yes|no> <want: starts|holds>
 stop "stopped at the checks, a stick in use as a system" no  starts
 stop "stopped at the checks, a flash stick"              yes holds
 
-# Already installed: a flash stick switches off; a stick in use as a system starts.
-already_() {    # already_ <name> <OF-BACKUP: yes|no> <want: starts|poweroff>
+# Already installed: a flash stick holds the page until the stick's taken out, then switches off,
+# or holds it for good if nothing could switch it off without the stick; a stick in use as a
+# system starts.
+already_() {    # already_ <name> <OF-BACKUP: yes|no> <want: starts|waits|holds> [off_ready fails: yes]
 	local D="$T/state/backups"; [ "$2" = yes ] && D="$T/of-backup"
 	rm -rf "$D"; mkdir -p "$D/20261119-0100-020000000001"
 	printf 'cid=c9\nstate=done\n' > "$D/20261119-0100-020000000001/info.txt"
 	: > "$T/tty"
-	out=$(bash -c ". '$T/env.sh'; MODE=boot; SCREEN=1; W='$T/w'; BACKUPDIR='$D'; CID=c9; already; echo AFTER-ALREADY" 2>&1)
+	out=$(bash -c ". '$T/env.sh'; MODE=boot; SCREEN=1; W='$T/w'; BACKUPDIR='$D'; CID=c9
+		[ '${4:-}' = yes ] && off_ready() { false; }; already; echo AFTER-ALREADY" 2>&1)
 	local got=neither
 	grep -q "COUNTDOWN Starting the system from this stick" <<< "$out" && ! grep -q POWEROFF <<< "$out" && got=starts
-	grep -q "POWEROFF" <<< "$out" && ! grep -q "COUNTDOWN Starting" <<< "$out" && got=poweroff
+	! grep -q "COUNTDOWN\|POWEROFF" <<< "$out" && grep -q "would wait for the stick to come out" <<< "$out" &&
+		grep -q "Remove the stick, and the OpenFrame switches off" "$T/tty" && got=waits
+	! grep -q "COUNTDOWN\|POWEROFF" <<< "$out" && grep -q "would hold this page for good" <<< "$out" &&
+		grep -q "Remove the stick, then switch the OpenFrame off and on again" "$T/tty" && got=holds
 	if [ "$got" = "$3" ] && ! grep -q AFTER-ALREADY <<< "$out" && grep -q "Already installed" "$T/tty"; then ok "$1: $got"
 	else bad "$1: $got (want $3)" "$out"; fi
 }
-already_ "already installed, a flash stick"              yes poweroff
+already_ "already installed, a flash stick"              yes waits
+already_ "already installed, nothing to switch off with" yes holds yes
 already_ "already installed, a stick in use as a system" no  starts
 
 # An OpenFrame 2: its internal memory (twice an OpenFrame 1's) passes the checks, with

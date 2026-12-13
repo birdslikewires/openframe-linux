@@ -1,17 +1,51 @@
 #!/usr/bin/env bash
-## restore v26.12.1 (13th December 2026)
+## restore v26.12.2 (13th December 2026)
 ##  The apps an OpenFrame had before it was reinstalled from a USB stick (recover, then OpenFrame
 ##  Flash, which leaves their list in /var/lib/openframe-restore/apps.list, and their data in place),
 ##  installed again once there's a network: of-restore.service, at each start while the list is
-##  there, and openframe-sprite-support's postinst. Tried for up to an hour each time; the list goes
-##  once they're all in, and the background services among them are started.
+##  there, and openframe-sprite-support's postinst. Tried for up to 55 minutes each time; the list
+##  goes once they're all in, and the background services among them are started. An app counts as
+##  gone from the Shop only when the Shop's list was fetched and hasn't it: with no network yet,
+##  or a clock still wrong (no clock battery), nothing's taken off the list. While they're fetched
+##  and installed, the interface's update sign turns in the bar (of-update's lock held, its state
+##  "installing", with the app going in), so the owner sees something's happening, an update
+##  doesn't start meanwhile, and switching off asks to wait for it.
 set -u
 LIST=/var/lib/openframe-restore/apps.list
 [ -s "$LIST" ] || exit 0
 say() { echo "restore: $*"; }
 # (dpkg may still be at work: started by openframe-sprite-support's postinst, it's mid-install)
 LOCKWAIT="-o DPkg::Lock::Timeout=600"
-for i in $(seq 1 60); do
+APPS=apps.openbeak.net
+LOCK=/run/of-update.lock
+RUNST=/run/of-update
+BUSY=""
+
+# of-update's state, as it writes it (for the interface): $1 the state, $2 the app going in
+upd_state() {
+	mkdir -p "$RUNST" && chmod 755 "$RUNST"
+	printf 'state=%s\nsince=%s\nkind=restore\n%s' "$1" "$(date +%s)" "${2:+now=$2$'\n'}" > "$RUNST/state.new" &&
+		chmod 644 "$RUNST/state.new" && mv -f "$RUNST/state.new" "$RUNST/state"
+}
+# The sign on ($1 the app going in), with of-update's lock: an update already at work has its
+# own sign, and the apps wait for it (apt's own lock would make them anyway), up to 15 minutes
+busy() {
+	if [ -z "$BUSY" ]; then
+		exec 9>"$LOCK"
+		flock -w 900 9 || { exec 9>&-; return 0; }
+		BUSY=1
+	fi
+	upd_state installing "${1:-}"
+}
+idle() {
+	[ -n "$BUSY" ] || return 0
+	upd_state idle
+	flock -u 9; exec 9>&-
+	BUSY=""
+}
+trap idle EXIT
+trap 'exit 143' TERM INT
+while (( SECONDS < 3300 )); do
 	mapfile -t WANT < <(grep -E '^ofapp-[a-z0-9-]+$' "$LIST" | while read -r P; do
 		dpkg-query -W -f '${db:Status-Abbrev}' "$P" 2>/dev/null | grep -q '^.i' || echo "$P"; done)
 	if (( ${#WANT[@]} == 0 )); then
@@ -20,16 +54,25 @@ for i in $(seq 1 60); do
 		systemctl start --no-block sprite-services.service 2>/dev/null
 		exit 0
 	fi
-	if apt-get update -q >/dev/null 2>&1 && apt-get install -y -q $LOCKWAIT "${WANT[@]}"; then
-		apt-get clean
+	busy "${WANT[0]}"
+	if ! apt-get update -q -o APT::Update::Error-Mode=any >/dev/null 2>&1 || ! apt-cache policy 2>/dev/null | grep -q "https\?://$APPS"; then
+		say "the Shop can't be reached yet"
+		idle
+		sleep 60
 		continue
 	fi
-	# one at a time, for any that can't be had (gone from the Shop)
+	# one at a time, so the sign names each as it goes in
 	for P in "${WANT[@]}"; do
-		apt-get install -y -q $LOCKWAIT "$P" >/dev/null 2>&1 || { apt-cache show "$P" >/dev/null 2>&1 || { say "$P isn't in the Shop any more"; sed -i "/^$P\$/d" "$LIST"; }; }
+		busy "$P"
+		apt-get install -y -q $LOCKWAIT "$P" && continue
+		# one that can't be had: gone from the Shop (the list fetched, without it)?
+		apt-cache policy "$P" 2>/dev/null | grep -q "https\?://$APPS" || { say "$P isn't in the Shop any more"; sed -i "/^$P\$/d" "$LIST"; }
 	done
 	apt-get clean
-	sleep 60
+	idle
+	(( SECONDS < 3300 )) || break
+	# (straight round again if they're all in now, to finish; otherwise a minute's wait)
+	grep -E '^ofapp-[a-z0-9-]+$' "$LIST" | while read -r P; do dpkg-query -W -f '${db:Status-Abbrev}' "$P" 2>/dev/null | grep -q '^.i' || echo "$P"; done | grep -q . && sleep 60
 done
 say "the apps couldn't all be installed again: tried again at the next start"
 exit 1
