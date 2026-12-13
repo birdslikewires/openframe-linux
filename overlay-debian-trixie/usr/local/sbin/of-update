@@ -360,7 +360,7 @@ alarm_soon() {
 
 # The system checked straight from the internal memory (verify, above): sets NEED_FSCK if the
 # root's records are damaged, unless a full check has already been through the same damage
-# (fsck-restart: what verify said before the last restart for one). Never stops the run.
+# (fsck-restart: what verify said as it was noted for one, note_fsck). Never stops the run.
 # verify's own exit codes are 0 to 7 (1 packages damaged, 2 records damaged, 4 not everything
 # could be checked); anything else is the shell's or the kernel's: it couldn't run at all. Then,
 # with "fix", Python's packages are installed again and it's run once more.
@@ -369,11 +369,45 @@ VERIFYDIR="${OF_UPDATE_VERIFYDIR:-/var/lib/openframe-verify}"
 VERIFYRUN="${OF_UPDATE_RUNDIR:-/run/openframe-verify}"   # (where its results go when the root can't take them)
 VRES="$VERIFYDIR"    # where this check's results are: VERIFYDIR, or VERIFYRUN
 ROOT_RO=0            # the root was read-only as the check ended (the kernel found damage)
+# Damage noted for the full check at the next start (note_fsck): what verify said (fsck-restart),
+# the start it was noted in (.boot: only a later start has had the full check), and how many
+# starts in a row have been noted for one (fsck-restarts)
+FSCKNOTE="$VERIFYDIR/fsck-restart"
+FSCKBOOT="$VERIFYDIR/fsck-restart.boot"
+FSCKCOUNT="$VERIFYDIR/fsck-restarts"
+BOOTID=$(cat "${OF_UPDATE_BOOTID:-/proc/sys/kernel/random/boot_id}" 2>/dev/null)
 EXT4SYS="${OF_UPDATE_EXT4SYS:-/sys/fs/ext4}"
 MAXREPAIR=10
 NEED_FSCK=0
 CHECK_KEPT=0     # the status is this check's (not an older one's it couldn't replace)
 VRC=0       # verify's exit code
+# True once the OpenFrame has started since the damage was noted, so the root has had its full
+# check since. (A note from before .boot was kept was made just before a restart.)
+checked_since() {
+	[ -s "$FSCKNOTE" ] || return 1
+	[ ! -s "$FSCKBOOT" ] || [ "$(cat "$FSCKBOOT" 2>/dev/null)" != "$BOOTID" ]
+}
+# How many starts in a row the damage was noted for a full check at
+fsck_count() { local N; N=$(cat "$FSCKCOUNT" 2>/dev/null); [[ "$N" =~ ^[0-9]+$ ]] && echo "$N" || echo 0; }
+# The damage found noted for the full check at the next start (the night's restart, or for a unit
+# switched off at night, the next time it's switched on): what verify said, this start, and one
+# more start counted, unless it was already noted in this one. And the root checked in full at
+# that start: every start's check is, when its maximum mount count is 1 (openframe-scripts).
+note_fsck() {
+	local N DEV
+	N=$(fsck_count)
+	{ [ ! -s "$FSCKNOTE" ] || checked_since; } && N=$((N + 1))
+	sed -n 's/^metadata_detail=//p' "$VRES/status" 2>/dev/null > "$FSCKNOTE.new" 2>/dev/null &&
+		mv -f "$FSCKNOTE.new" "$FSCKNOTE"
+	echo "$BOOTID" > "$FSCKBOOT.new" 2>/dev/null && mv -f "$FSCKBOOT.new" "$FSCKBOOT"
+	echo "$N" > "$FSCKCOUNT.new" 2>/dev/null && mv -f "$FSCKCOUNT.new" "$FSCKCOUNT"
+	DEV=$(findmnt -n -o SOURCE /)
+	if [ "$(dumpe2fs -h "$DEV" 2>/dev/null | sed -n 's/^Maximum mount count: *//p')" != 1 ]; then
+		tune2fs -c 1 "$DEV" >/dev/null 2>&1 || true
+	fi
+	sync
+}
+
 check_system() {
 	local rc DETAIL="" T0 C
 	CHECK_KEPT=0 VRC=0
@@ -408,14 +442,14 @@ check_system() {
 	(( rc & 4 )) && log "the system check couldn't look at everything"
 	if (( rc & 2 )); then
 		(( CHECK_KEPT )) && DETAIL=$(sed -n 's/^metadata_detail=//p' "$VRES/status" 2>/dev/null)
-		if [ -n "$DETAIL" ] && [ "$DETAIL" = "$(cat "$VERIFYDIR/fsck-restart" 2>/dev/null)" ]; then
+		if [ -n "$DETAIL" ] && [ "$DETAIL" = "$(cat "$FSCKNOTE" 2>/dev/null)" ] && checked_since; then
 			log "the root's records look damaged as they did before the last full check ($DETAIL): no restart for it again"
 		else
 			log "the root filesystem's records on the internal memory are damaged: a full check as it next starts"
 			NEED_FSCK=1
 		fi
 	elif (( ! ROOT_RO )) && grep -qx "metadata=ok" "$VRES/status" 2>/dev/null; then
-		rm -f "$VERIFYDIR/fsck-restart"
+		rm -f "$FSCKNOTE" "$FSCKBOOT" "$FSCKCOUNT"
 	fi
 	return 0
 }
@@ -482,8 +516,10 @@ repair_system() {
 # interface watches, asking the owner to reinstall from a USB stick. Past mending:
 #  - records: damaged inodes the system needs (metadata_critical, which the boot-time check might
 #    delete), groups whose inodes couldn't be looked at (metadata_unknown), damaged inodes still
-#    there after a full check (fsck-restart), or damaged records with results that couldn't be kept
-#    (the root's gone read-only). Other damaged inodes get the full check as it next starts.
+#    there after a full check (fsck-restart), damage found again after two full checks in a row
+#    (fsck-restarts: a memory that keeps failing in new places, which would otherwise mean a restart
+#    every night for ever), or damaged records with results that couldn't be kept (the root's gone
+#    read-only). Other damage gets the full check as it next starts.
 #  - files: a package the system needs, installed again (with "repaired") and still damaged, or
 #    damaged while the records are too, so it can neither be installed again nor started from.
 # A check that finds neither, with the records looked at and none of their inodes damaged, takes
@@ -517,8 +553,10 @@ judge_damage() {
 			DETAIL=$(sed -n 's/^metadata_detail=//p' "$ST")
 			if (( C > 0 || U > 0 )); then
 				WHY=records
-			elif (( N > 0 )) && [ "$DETAIL" = "$(cat "$VERIFYDIR/fsck-restart" 2>/dev/null)" ]; then
+			elif (( N > 0 )) && [ "$DETAIL" = "$(cat "$FSCKNOTE" 2>/dev/null)" ] && checked_since; then
 				WHY=records; DETAIL="$DETAIL (still there after a full check)"
+			elif checked_since && (( $(fsck_count) >= 2 )); then
+				WHY=records; DETAIL="$DETAIL (damage found again after $(fsck_count) full checks)"
 			fi
 		fi
 		if [ -z "$WHY" ] && [ -n "$CRIT" ]; then
@@ -575,6 +613,12 @@ run_end() {
 		log "a package the system needs to start is still damaged: no restart until it's mended"
 		return 0
 	fi
+	# The damage noted for the full check at the next start, whether that's this night's restart or
+	# (the catch-up of a unit switched off at night) the next time it's switched on
+	if (( NEED_FSCK )); then
+		note_fsck
+		[ "$REASON" = night ] || (( ROOT_RO )) || log "the root gets its full check the next time the OpenFrame starts"
+	fi
 	# (the root read-only: the catch-up's restart too, not left till the night)
 	{ [ "$REASON" = night ] || (( ROOT_RO )); } && night_restart
 }
@@ -590,14 +634,12 @@ night_restart() {
 		alarm_soon && { log "an alarm is still due or ringing: the restart is left for the next night"; return 0; }
 	fi
 	if (( NEED_FSCK )); then
-		# What verify found, so the next run knows whether the full check put it right. The boot-time
-		# check goes through the whole root at every start when its maximum mount count is 1
-		# (openframe-scripts); if it isn't, the root's marked as having errors, so it does. (With
+		# (What verify found is noted already, note_fsck.) The boot-time check goes through the whole
+		# root at every start when its maximum mount count is 1 (openframe-scripts, and note_fsck);
+		# if it still isn't, the root's marked as having errors, so it does. (With
 		# errors=panic the kernel restarts the OpenFrame as it's marked, 20 s later, after the sync.)
 		log "restarting for a full check of the root filesystem"
 		local DEV
-		sed -n 's/^metadata_detail=//p' "$VRES/status" 2>/dev/null > "$VERIFYDIR/fsck-restart.new" 2>/dev/null &&
-			mv -f "$VERIFYDIR/fsck-restart.new" "$VERIFYDIR/fsck-restart"
 		sync
 		DEV=$(findmnt -n -o SOURCE /)
 		if [ "$(dumpe2fs -h "$DEV" 2>/dev/null | sed -n 's/^Maximum mount count: *//p')" != 1 ]; then

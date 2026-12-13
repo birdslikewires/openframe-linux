@@ -459,6 +459,9 @@ chmod 755 /stub/verify
 # MAXMOUNT: the root's maximum mount count, as dumpe2fs gives it
 printf '#!/bin/bash\necho "Maximum mount count:      $(cat /tmp/MAXMOUNT 2>/dev/null || echo -1)"\n' > /stub/dumpe2fs; chmod 755 /stub/dumpe2fs
 export OF_UPDATE_VERIFY=/stub/verify OF_UPDATE_VERIFYDIR=/tmp/verifydir OF_UPDATE_EXT4SYS=/tmp/ext4sys OF_UPDATE_RUNDIR=/tmp/runverify
+# The start's id (the kernel's boot_id): newboot stands in for the OpenFrame starting again
+export OF_UPDATE_BOOTID=/tmp/bootid; echo boot-1 > /tmp/bootid
+newboot() { echo "boot-$(date +%s%N)" > /tmp/bootid; }
 # sprite-ping: its messages allowed unless /tmp/PING_OFF; an event sent is noted in the calls
 printf '#!/bin/bash\nif [ "$1" = allowed ]; then [ ! -e /tmp/PING_OFF ]; exit; fi\necho "ping $1" >> /tmp/calls\n' > /stub/ping; chmod 755 /stub/ping
 export OF_UPDATE_PING=/stub/ping
@@ -548,6 +551,53 @@ A=$(grep -c -- "--reinstall bash=" /tmp/calls); : > /tmp/calls
 	ok "still damaged straight after going in again: not tried again at that version" ||
 	bad "still damaged straight after going in again: not tried again at that version" "$A; $(cat /tmp/calls /tmp/verifydir/stuck)"
 
+# Damage that keeps changing (a memory failing in new places): a restart for the full check twice,
+# then, found again after the second, a reinstall asked for, not a restart every night for ever
+vreset; echo 2 > /tmp/VERIFY_RC; echo 1 > /tmp/VERIFY_INODES
+R=""
+for D in "inode: 1 (100 (checksum))" "inode: 1 (200 (checksum))" "inode: 1 (300 (checksum))"; do
+	echo "$D" > /tmp/VERIFY_DETAIL; : > /tmp/calls
+	"$U" run night >/dev/null 2>&1
+	R+="$(tail -1 /tmp/calls | grep -q '^systemctl reboot' && echo restart || echo stay)$([ -e /tmp/verifydir/recovery ] && echo +reinstall) "
+	newboot
+done
+[ "$R" = "restart restart stay+reinstall " ] && grep -q "after 2 full checks" /tmp/verifydir/recovery 2>/dev/null &&
+	ok "damage found again after two full checks: a reinstall asked for, not a third restart" ||
+	bad "damage found again after two full checks: a reinstall asked for, not a third restart" "$R; $(cat /tmp/verifydir/recovery 2>/dev/null)"
+# a run that didn't restart (the same start) doesn't count as a full check
+vreset; echo 2 > /tmp/VERIFY_RC; echo 1 > /tmp/VERIFY_INODES; echo "inode: 1 (100 (checksum))" > /tmp/VERIFY_DETAIL
+"$U" run night >/dev/null 2>&1; echo "inode: 1 (200 (checksum))" > /tmp/VERIFY_DETAIL; : > /tmp/calls
+"$U" run night >/dev/null 2>&1
+[ "$(cat /tmp/verifydir/fsck-restarts 2>/dev/null)" = 1 ] && tail -1 /tmp/calls | grep -q '^systemctl reboot' && [ ! -e /tmp/verifydir/recovery ] &&
+	ok "  noted twice in one start: counted once" || bad "  noted twice in one start: counted once" "$(cat /tmp/verifydir/fsck-restarts 2>/dev/null); $(cat /tmp/calls)"
+# all well again: the count goes
+rm -f /tmp/VERIFY_DETAIL /tmp/VERIFY_INODES; echo 0 > /tmp/VERIFY_RC; newboot
+"$U" run night >/dev/null 2>&1
+[ ! -e /tmp/verifydir/fsck-restarts ] && [ ! -e /tmp/verifydir/fsck-restart ] &&
+	ok "  all well again: the count and the note go" || bad "  all well again: the count and the note go" "$(ls /tmp/verifydir)"
+
+# A unit switched off at night (its catch-up): damage noted, no restart; the next time it's switched
+# on (the full check), the same damage still there: a reinstall asked for
+vreset; echo 2 > /tmp/VERIFY_RC; echo 1 > /tmp/VERIFY_INODES; echo "inode: 1 (5120 (checksum))" > /tmp/VERIFY_DETAIL
+sed -i "s/^last=.*/last=$(( $(date +%s) - 25 * 3600 ))/" "$STATUS"
+"$U" run catchup >/dev/null 2>&1
+! grep -q "^systemctl reboot" /tmp/calls && [ "$(cat /tmp/verifydir/fsck-restart 2>/dev/null)" = "inode: 1 (5120 (checksum))" ] && [ ! -e "$TRIG" ] && [ ! -e /tmp/verifydir/recovery ] &&
+	ok "the catch-up: damage noted for the full check at the next start, no restart" ||
+	bad "the catch-up: damage noted for the full check at the next start, no restart" "$(cat /tmp/calls; ls /tmp/verifydir)"
+# the same start again (a night run before it's been switched off): not yet a full check
+: > /tmp/calls; "$U" run night >/dev/null 2>&1
+tail -1 /tmp/calls | grep -q "^systemctl reboot" && [ ! -e /tmp/verifydir/recovery ] &&
+	ok "  the same start's night run: a restart for the full check, not a reinstall" ||
+	bad "  the same start's night run: a restart for the full check, not a reinstall" "$(cat /tmp/calls /tmp/verifydir/recovery 2>/dev/null)"
+vreset; echo 2 > /tmp/VERIFY_RC; echo 1 > /tmp/VERIFY_INODES; echo "inode: 1 (5120 (checksum))" > /tmp/VERIFY_DETAIL
+sed -i "s/^last=.*/last=$(( $(date +%s) - 25 * 3600 ))/" "$STATUS"
+"$U" run catchup >/dev/null 2>&1; newboot; : > /tmp/calls
+sed -i "s/^last=.*/last=$(( $(date +%s) - 25 * 3600 ))/" "$STATUS"
+"$U" run catchup >/dev/null 2>&1
+! grep -q "^systemctl reboot" /tmp/calls && grep -q "still there after a full check" /tmp/verifydir/recovery 2>/dev/null &&
+	ok "  switched on again, the same damage after its full check: a reinstall asked for" ||
+	bad "  switched on again, the same damage after its full check: a reinstall asked for" "$(cat /tmp/calls /tmp/verifydir/recovery 2>/dev/null)"
+
 # Damage past mending (judge_damage): no restart, nothing installed, the owner asked to reinstall
 vreset; echo 3 > /tmp/VERIFY_RC; printf 'bash\t/usr/bin/bash\tzeros\n' > /tmp/VERIFY_BAD; echo "inode: 3 (1985 (checksum))" > /tmp/VERIFY_DETAIL; echo 3 > /tmp/VERIFY_INODES; echo 1 > /tmp/VERIFY_CINODES
 "$U" run night >/dev/null 2>&1
@@ -587,7 +637,7 @@ tail -1 /tmp/calls | grep -q "^systemctl reboot" && [ "$(cat /tmp/verifydir/fsck
 	[ ! -e /tmp/verifydir/recovery ] &&
 	ok "a damaged inode the system doesn't need: a restart into the full check" ||
 	bad "a damaged inode the system doesn't need: a restart into the full check" "$(cat /tmp/calls /tmp/verifydir/recovery 2>/dev/null)"
-: > /tmp/calls
+: > /tmp/calls; newboot
 "$U" run night >/dev/null 2>&1
 ! grep -q "^systemctl reboot" /tmp/calls && grep -qx "why=records" /tmp/verifydir/recovery 2>/dev/null && grep -q "still there after a full check" /tmp/verifydir/recovery &&
 	ok "the same damaged inode after the full check: a reinstall asked for" ||
