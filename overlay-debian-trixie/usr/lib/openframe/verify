@@ -99,8 +99,13 @@ CRITICAL = ("systemd", "systemd-sysv", "udev", "libc6", "libc-bin", "util-linux"
 # Also needed to start, though no package lists them (and every folder above what they list).
 KEY_PATHS = ("/etc/passwd", "/etc/group", "/etc/shadow", "/etc/gshadow", "/etc/fstab", "/etc/machine-id",
              "/etc/hostname", "/etc/ld.so.cache", "/etc/nsswitch.conf", "/var/lib/dpkg/status",
-             "/var/lib/dpkg/available", "/var/lib/dpkg/diversions", "/var/lib/dpkg/statoverride")
-KEY_TREES = ("/etc/alternatives", "/etc/systemd", "/etc/netplan", "/var/lib/dpkg/info", "/var/lib/dpkg/alternatives")
+             "/var/lib/dpkg/available", "/var/lib/dpkg/diversions", "/var/lib/dpkg/statoverride",
+             "/etc/ssl/certs/ca-certificates.crt", "/etc/apt/sources.list")
+# (and the running kernel's modules folder, whose modules.dep and the like depmod makes: without
+# them, no display or Wi-Fi modules load)
+KEY_TREES = ("/etc/alternatives", "/etc/systemd", "/etc/netplan", "/var/lib/dpkg/info", "/var/lib/dpkg/alternatives",
+             "/etc/apt/sources.list.d", "/etc/apt/trusted.gpg.d", "/etc/apt/keyrings", "/etc/ssl/certs",
+             "/usr/lib/modules/" + os.uname().release)
 SETTLE = 40     # seconds between the reads of a suspect block
 BUF = 1 << 20   # O_DIRECT reads: 1 MiB at a time, aligned
 
@@ -207,6 +212,21 @@ class Lookup:
 
 
 GUARD = None   # a Lookup once the metadata check has found damaged inodes
+
+
+def names_in(folder, suffix=""):
+    """The paths in folder ending in suffix, sorted, as glob would give them: through its listing
+    (GUARD), with damaged inodes about, so nothing on the way is loaded. Empty if it can't be read."""
+    if GUARD is None:
+        try:
+            return sorted(os.path.join(folder, n) for n in os.listdir(folder) if n.endswith(suffix) and not n.startswith("."))
+        except OSError:
+            return []
+    r = GUARD.resolve(folder)
+    if r[0] != Lookup.OK:
+        return []
+    lst = GUARD.listing(r[2]) or {}
+    return sorted(os.path.join(folder, n) for n in lst if n.endswith(suffix) and not n.startswith("."))
 
 
 def touchable(path, follow=True):
@@ -326,25 +346,24 @@ def installed():
 
 def diversions():
     """path -> (where it went, the package that diverted it, or None for a local one)."""
+    # read from dpkg's own file (three lines each: the path, where it went, the package or ":" for a
+    # local one), never by running dpkg-divert, which loads libraries from the root as it starts
     out = {}
     try:
-        for p in ("/var/lib/dpkg/diversions", "/usr/bin/dpkg-divert"):
-            touchable(p)
-        lines = os.popen("dpkg-divert --list 2>/dev/null").read().splitlines()
+        touchable("/var/lib/dpkg/diversions")
+        with open("/var/lib/dpkg/diversions") as f:
+            lines = f.read().split("\n")
     except OSError:
         return out
-    for line in lines:
-        w = line.split()
-        if len(w) >= 5 and w[0] == "diversion" and w[1] == "of":
-            out[w[2]] = (w[4], w[6] if len(w) >= 7 and w[5] == "by" else None)
-        elif len(w) >= 6 and w[0] == "local" and w[1] == "diversion":
-            out[w[3]] = (w[5], None)
+    for i in range(0, len(lines) - 2, 3):
+        if lines[i]:
+            out[lines[i]] = (lines[i + 1], None if lines[i + 2] == ":" else lines[i + 2])
     return out
 
 
 def excluded_globs():
     pats = []
-    for f in ["/etc/dpkg/dpkg.cfg"] + sorted(glob.glob("/etc/dpkg/dpkg.cfg.d/*")):
+    for f in ["/etc/dpkg/dpkg.cfg"] + names_in("/etc/dpkg/dpkg.cfg.d"):
         try:
             touchable(f)
             for line in open(f):
@@ -413,7 +432,7 @@ def check_files(only=None):
     bad, missing = check_records(only, div, excl)          # (package, path, why)
     listed = {(p, path) for p, path, _ in bad}
     files = nbytes = 0
-    for md5f in sorted(glob.glob(os.path.join(INFO, "*.md5sums"))):
+    for md5f in names_in(INFO, ".md5sums"):
         pkg = os.path.basename(md5f)[:-len(".md5sums")]
         name = pkg.split(":")[0]
         if only and name not in only and pkg not in only:
@@ -669,14 +688,26 @@ def check_metadata(disk, settle=SETTLE):
     first_bad = scan()
     if not first_bad:
         return True, ""
-    # Read the failing blocks again, twice: only what stays the same and still fails counts.
-    snap = {b: disk.read(b) for _, b, _ in first_bad}
+    # Read what fails again, twice: only what stays the same and still fails counts. Only its own
+    # bytes are compared (an inode's 256, a descriptor's), not its whole block: the other inodes
+    # in a block change as their files do, and the damaged one must not pass as "in flux" for it.
+    def own(item, block):
+        what, _, d = item
+        if what == "inode":
+            i = (int(d.split(" ")[0]) - 1) % ipg % per_block
+            return block[i * isz:(i + 1) * isz]
+        if what == "descriptor":
+            o = int(d.split(" ")[1]) * dsz % bs
+            return block[o:o + dsz]
+        if what == "superblock":
+            return block[1024:2048]
+        return block
+    snap = {x: own(x, disk.read(x[1])) for x in first_bad}
     still = first_bad
     for _ in range(2):
         time.sleep(settle)
         now = scan()
-        same = {b for b in snap if disk.read(b) == snap[b]}
-        still = {x for x in still & now if x[1] in same}
+        still = {x for x in still & now if own(x, disk.read(x[1])) == snap[x]}
         if not still:
             return True, "%d in flux, settled" % len(first_bad)
     global damaged_inodes, unknown_groups, unknown_group_nums
@@ -761,8 +792,19 @@ def root_readonly():
 
 
 def root_device():
-    src = os.popen("findmnt -n -o SOURCE /").read().strip()
-    return src if src.startswith("/dev/") else None
+    """The root's device, from the kernel's own tables (/proc, /sys), never by running a program
+    from the root, which could load a damaged inode before the metadata check has looked."""
+    try:
+        for line in open("/proc/self/mountinfo"):
+            w = line.split()
+            if len(w) > 4 and w[4] == "/":
+                with open("/sys/dev/block/%s/uevent" % w[2]) as f:
+                    for u in f:
+                        if u.startswith("DEVNAME="):
+                            return "/dev/" + u.strip().split("=", 1)[1]
+    except OSError:
+        pass
+    return None
 
 
 def main(argv):

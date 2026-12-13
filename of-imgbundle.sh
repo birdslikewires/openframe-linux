@@ -67,7 +67,7 @@ echo "  $SIZE bytes (md5 $MD5), compressed to $GZSIZE bytes."
 losetup "$LOOP" --offset "$OFFSET" --sizelimit "$PSIZE" "$IMG"
 LOOPED=1
 mkdir "$WORK/root"
-mount "$LOOP" "$WORK/root"
+mount -o errors=continue "$LOOP" "$WORK/root"   # (never the image's own errors=panic: not on the build machine)
 MOUNTED=1
 
 # Room for the copy, with 64 MB to spare for the system's first boot.

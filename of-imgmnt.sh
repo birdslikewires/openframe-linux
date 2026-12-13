@@ -103,7 +103,8 @@ while read -r pl; do
 		echo "Attempting to set up partition $LOOPPARTCOUNTER on loop$LOOP with offset $POFF, size $PSZE, type ${PTYP^^}."
 
 		losetup /dev/loop$LOOP --offset $POFF --sizelimit $PSZE "$IMG"
-		mount -t $PTYP /dev/loop$LOOP $MOUNT
+		# (an image's ext4 root says panic on errors, for the OpenFrame: never on this machine)
+		case $PTYP in ext*|vfat) mount -t $PTYP -o errors=continue /dev/loop$LOOP $MOUNT ;; *) mount -t $PTYP /dev/loop$LOOP $MOUNT ;; esac
 
 		LOOP=$((LOOP+1))
 		LOOPPARTCOUNTER=$((LOOPPARTCOUNTER+1))
