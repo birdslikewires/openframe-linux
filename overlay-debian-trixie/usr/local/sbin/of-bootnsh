@@ -763,10 +763,14 @@ if [[ "$MODE" == "stub" ]]; then
 	# openframe.failed, to say so; no splash, nor a screen that blanks. Only with an initrd
 	# here to start it with.
 	failed_kernel() {
-		local A
-		[[ "$INITRD" != "" ]] && [ -s "$BOOTDIR/$INITRD" ] || return 0
-		A=$(sed -E 's/(^|[[:space:]])splash([[:space:]]|$)/\1\2/; s/[[:space:]]+/ /g; s/ $//' <<< "$ARGS")
-		grep -q -E '(^|[[:space:]])initrd=' <<< "$A" || A="$A initrd=\\${INITRD//\//\\}"
+		local A I="$INITRD" CUR
+		# The initrd made for the kernel in vmlinuz.efi (the previous one, once a new one's failed
+		# and been put back), so its display driver loads: grub.cfg's otherwise
+		[[ "$BOOTDIR" == "/boot" ]] && read -r CUR _ 2>/dev/null < "$KSTATE"
+		[ -n "${CUR:-}" ] && [ -s "$BOOTDIR/initrd.img-$CUR" ] && I="initrd.img-$CUR"
+		[[ "$I" != "" ]] && [ -s "$BOOTDIR/$I" ] || return 0
+		A=$(sed -E 's/(^|[[:space:]])splash([[:space:]]|$)/\1\2/; s/(^|[[:space:]])initrd=[^[:space:]]+//; s/[[:space:]]+/ /g; s/ $//' <<< "$ARGS")
+		A="$A initrd=\\${I//\//\\}"
 		A="$A openframe.failed consoleblank=0"
 		if [ $MMCFIX -eq 1 ]; then
 			printf 'BlwMmcFix.efi\nif %%lasterror%% == 0 then\n  %s %s\nendif' "${KERNELEFI%.efi}" "$A"

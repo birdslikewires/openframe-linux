@@ -85,6 +85,24 @@ put_prev_back() {
 	return 1
 }
 
+# This start came up: its count goes (see the notes at the top), first, before anything below
+# can stop the run. Tried three times; if the marks still can't go, it's said, as a healthy unit
+# would otherwise show the failed-start page after three more starts.
+if compgen -G "$BOOT/ofstart[1-3]" >/dev/null || compgen -G "$BOOT/ofagain[1-5]" >/dev/null; then
+	for TRY in 1 2 3; do
+		if /usr/lib/openframe/bootrw open; then
+			rm -f "$BOOT"/ofstart[1-3] "$BOOT"/ofagain[1-5]
+			sync
+			/usr/lib/openframe/bootrw close
+		fi
+		compgen -G "$BOOT/ofstart[1-3]" >/dev/null || compgen -G "$BOOT/ofagain[1-5]" >/dev/null || break
+		(( TRY < 3 )) && sleep 5
+	done
+	if compgen -G "$BOOT/ofstart[1-3]" >/dev/null || compgen -G "$BOOT/ofagain[1-5]" >/dev/null; then
+		log "this start's count couldn't be cleared from $BOOT (it couldn't be written): after three more starts, the OpenFrame will say it couldn't start"
+	fi
+fi
+
 # The kernels on the boot volume: a damaged one put right, before anything needs it. Only
 # where boot.nsh carries the trial (a stub start without the initrd): with GRUB or the initrd,
 # the previous kernel wouldn't match what starts it.
@@ -127,15 +145,6 @@ finish() {
 	[ -n "$BOOTNSH" ] && /usr/local/sbin/of-bootnsh >/dev/null 2>&1
 	exit 0
 }
-
-# This start came up: its count goes (see the notes at the top)
-if compgen -G "$BOOT/ofstart[1-3]" >/dev/null || compgen -G "$BOOT/ofagain[1-5]" >/dev/null; then
-	if /usr/lib/openframe/bootrw open; then
-		rm -f "$BOOT"/ofstart[1-3] "$BOOT"/ofagain[1-5]
-		sync
-		/usr/lib/openframe/bootrw close
-	fi
-fi
 
 marks || grep -qw ofkernel=prev /proc/cmdline || finish
 
