@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## flash v26.12.2 (13th December 2026)
+## flash v26.12.3 (13th December 2026)
 ##  Installs this system onto an OpenFrame's internal memory (MMC), with the firmware
 ##  brought up to date, after backing up what the unit had. Run as 'of-flash boot' by
 ##  of-flash.service at every boot, and 'of-flash flash|backup|status|clean' by hand.
@@ -541,7 +541,7 @@ screen_done() {
 		message "$B_GRN" "Done" "${C_LGN}√  ${C_WHT}The new system is installed on the internal memory." "" \
 			"${C_GRY}Backups:  $(backups_at "$1")" "" \
 			"${C_WHT}Remove the stick, and the OpenFrame powers off." \
-			"Switch it off and on again to start the new system."
+			"Then switch off and on again to start the new system."
 	fi
 }
 
@@ -560,7 +560,7 @@ screen_already() {
 		message "$B_BRN" "Already installed" "This OpenFrame was installed from this stick$WHEN." "" \
 			"${C_GRY}Backups:  $(backups_at "$1")" "" \
 			"Remove the stick, and the OpenFrame powers off." \
-			"Switch it off and on again to start the new system." "" \
+			"Then switch off and on again to start the new system." "" \
 			"To install again, set flash=again in the stick's settings/flash.txt."
 	else
 		message "$B_BRN" "Already installed" "This OpenFrame was installed from this stick$WHEN." "" \
@@ -726,8 +726,8 @@ kv_set() {
 	fi
 	rm -f "$T"
 	log "couldn't record $2=$3 in $F"
-	[ "$2" = "state" ] && fail "The stick couldn't record how the install is going: it may be full or failing." \
-		"Leave the stick in and we'll carry on from the last recorded step at the next start."
+	[ "$2" = "state" ] && fail "The stick couldn't record how the install is going. The stick may be full or failing." \
+		"Leave the stick in, then switch off and on again to carry on."
 	return 1
 }
 
@@ -1522,7 +1522,7 @@ write_mmc() {
 		log "the internal memory didn't read back as written (try $TRY)"
 	done
 	fail "The new system wouldn't write to the internal memory correctly." \
-		"The OpenFrame may not start by itself now. Leave the stick in and we'll try again next time."
+		"The OpenFrame may not start by itself now. Leave the stick in, then switch off and on again to try again."
 }
 
 # Step 5: the unit's settings onto the new system's OF-BOOT.
@@ -1539,10 +1539,10 @@ settings_to_mmc() {
 	P1=$(lsblk -l -n -p -o NAME "$MMC" | sed -n 2p)
 	for i in 1 2 3 4 5 6 7 8 9 10; do [ -b "$P1" ] && break; sleep 0.5; done
 	[ -b "$P1" ] || fail "The new system's boot volume didn't appear." \
-		"The new system is installed, without this unit's settings. Leave the stick in to try again."
+		"The new system is installed, without your settings. Leave the stick in, then switch off and on again to try again."
 	mkdir -p "$M"
 	mount -t vfat -o rw "$P1" "$M" || fail "The new system's boot volume wouldn't mount." \
-		"The new system is installed, without this unit's settings. Leave the stick in to try again."
+		"The new system is installed, without your settings. Leave the stick in, then switch off and on again to try again."
 	mkdir -p "$M/settings"
 	for F in "$K"/*; do
 		[ -f "$F" ] || continue
@@ -1593,53 +1593,68 @@ login_to_mmc() {
 }
 
 restore_to_mmc() {
-	local R="$STATEDIR/restore/$CID" P2 M="$RUNDIR/mmcroot" G U NEED ROOM
+	local R="$STATEDIR/restore/$CID" P2 M="$RUNDIR/mmcroot" G U NEED ROOM GP PB FB TAROK=1
 	[ -d "$R" ] || return 0
-	phase restore
-	# Never in the way of the new system: what goes wrong here is said, and the bundle stays on
-	# the stick (the photos with it), and the install still finishes
+	# (from already(), trying again: a page of its own, not the install's)
+	if [ "${1:-}" = again ]; then
+		message "$B_BLU" "Putting back your photos and settings" "Please don't switch off or remove the stick!"
+	else
+		phase restore
+	fi
+	# Never in the way of the new system: what goes wrong here is said (restore_failed), and the
+	# bundle stays on the stick (the photos with it), and the install still finishes
 	P2=$(lsblk -l -n -p -o NAME "$MMC" | sed -n 3p)
 	mkdir -p "$M"
 	# (errors=continue: the image's own setting, panic, is for the system once it runs from there)
 	if [ ! -b "$P2" ] || ! mount -t ext4 -o rw,noatime,errors=continue "$P2" "$M"; then
-		log "restore: the new system's root wouldn't mount: the photos and settings stay on the stick"
-		kv_set "$UDIR/info.txt" restored "no: the new system's root wouldn't mount"
+		restore_failed "the new system's root wouldn't mount"
 		return 0
 	fi
-	# (the new root hasn't grown to fill the memory yet: its first start does that)
+	# (the new root hasn't grown to fill the memory yet: its first start does that). Once putting
+	# them back has begun (a power cut part way), what's there already takes the room, and is
+	# written over: no room check then.
 	NEED=$(( $(stat -c %s "$R/restore.tar" 2>/dev/null || echo 0) + 32 * 1048576 ))
 	ROOM=$(df -B1 --output=avail "$M" | tail -1)
+	[ -e "$R/begun" ] && ROOM=$NEED
 	# More than the new root has room for yet (a big collection of photos from the original
 	# system): the root grown to fill the internal memory now, as its first start would
 	if [ -f "$R/restore.tar" ] && (( ROOM < NEED )); then
 		log "restore: $NEED bytes to put back, $ROOM free: growing the new system's root first"
 		umount "$M"
-		if growpart "$MMC" 2 >/dev/null 2>&1; then
+		growpart "$MMC" 2 >/dev/null 2>&1; GP=$?
+		# (nothing to grow, 1: grown before, by a run the power cut before the filesystem followed?)
+		if (( GP == 1 )); then
+			PB=$(blockdev --getsize64 "$P2" 2>/dev/null)
+			FB=$(dumpe2fs -h "$P2" 2>/dev/null | awk -F: '/^Block count:/ { c = $2 + 0 } /^Block size:/ { s = $2 + 0 } END { printf "%.0f\n", c * s }')
+			[[ "$PB" =~ ^[0-9]+$ ]] && [[ "$FB" =~ ^[0-9]+$ ]] && (( FB > 0 && PB - FB > 64 * 1048576 )) && GP=0
+		fi
+		if (( GP == 0 )); then
 			blockdev --rereadpt "$MMC" 2>/dev/null || partx -u "$MMC" 2>/dev/null
 			udevadm settle 2>/dev/null
 			e2fsck -f -y "$P2" >/dev/null 2>&1
-			resize2fs "$P2" >/dev/null 2>&1 || log "restore: resize2fs failed"
+			if (( $? < 4 )); then
+				resize2fs "$P2" >/dev/null 2>&1 || log "restore: resize2fs failed"
+			else
+				log "restore: e2fsck failed on the new system's root"
+			fi
 		else
-			log "restore: growpart failed"
+			log "restore: nothing to grow (the root already fills the internal memory)"
 		fi
 		mount -t ext4 -o rw,noatime,errors=continue "$P2" "$M" || {
-			log "restore: the new system's root wouldn't mount after growing: the photos and settings stay on the stick"
-			kv_set "$UDIR/info.txt" restored "no: the new system's root wouldn't mount"
+			restore_failed "the new system's root wouldn't mount after growing"
 			return 0; }
 		ROOM=$(df -B1 --output=avail "$M" | tail -1)
 	fi
 	if [ -f "$R/restore.tar" ] && (( ROOM < NEED )); then
-		log "restore: no room for this unit's things ($NEED bytes, $ROOM free): they stay on the stick"
 		umount "$M"
-		kv_set "$UDIR/info.txt" restored "no: no room ($NEED bytes, $ROOM free)"
+		restore_failed "no room ($NEED bytes, $ROOM free)"
 		return 0
 	fi
-	if [ -f "$R/restore.tar" ] && ! tar -C "$M" -xpf "$R/restore.tar" --numeric-owner; then
-		log "restore: this unit's things couldn't all be put back: they stay on the stick"
-		sync; umount "$M"
-		kv_set "$UDIR/info.txt" restored "no: they couldn't all be put back"
-		return 0
+	if [ -f "$R/restore.tar" ]; then
+		touch "$R/begun"; sync
+		tar -C "$M" -xpf "$R/restore.tar" --numeric-owner || TAROK=0
 	fi
+	# (what did go in made right, even if not all of it did)
 	G=$(awk -F: '$1 == "media" { print $3 }' "$M/etc/group")
 	if [ -d "$M/media/internal" ] && [ -n "$G" ]; then
 		chown -R "0:$G" "$M/media/internal"
@@ -1650,6 +1665,11 @@ restore_to_mmc() {
 	[ -d "$M/var/lib/sprite" ] && [ -n "$U" ] && chown -R "$U" "$M/var/lib/sprite"
 	# (systemd won't start a DynamicUser service whose /var/lib/private is open to others)
 	[ -d "$M/var/lib/private" ] && chown 0:0 "$M/var/lib/private" && chmod 700 "$M/var/lib/private"
+	if (( ! TAROK )); then
+		sync; umount "$M"
+		restore_failed "they couldn't all be put back"
+		return 0
+	fi
 	login_to_mmc "$R/login" "$M"
 	if [ -s "$R/apps.list" ]; then
 		mkdir -p "$M/var/lib/openframe-restore"
@@ -1660,7 +1680,23 @@ restore_to_mmc() {
 		"The new system is installed, with your photos and settings. Leave the stick in, then switch off and on again to finish."
 	kv_set "$UDIR/info.txt" restored "$(cat "$R/info.txt" 2>/dev/null | paste -sd ' ' -)"
 	rm -rf "$R"
+	RESTORE_FAILED=""
 	sync
+}
+
+# The owner's things not put back ($1 why): kept on the stick, and said on the last page, which
+# then asks for the stick to stay in and the OpenFrame to be switched off and on again (already()
+# tries again at that start)
+RESTORE_FAILED=""
+restore_failed() {
+	log "restore: $1: the photos and settings stay on the stick"
+	kv_set "$UDIR/info.txt" restored "no: $1"
+	RESTORE_FAILED=1
+}
+screen_restore_failed() {
+	message "$B_BRN" "Not finished" "${C_LGN}√  ${C_WHT}The new system is installed on the internal memory." "" \
+		"${C_YEL}We couldn't put back your photos and settings yet. They're safe on the stick." "" \
+		"${C_WHT}Leave the stick in, then switch off and on again to try again."
 }
 
 # Step 6: done. At boot this stick's settings go back to the blank ones for the next
@@ -1684,6 +1720,10 @@ finish() {
 			[ "${F##*/}" = "flash.txt" ] && continue
 			cp "$F" "$SETDIR/${F##*/}"
 		done
+		# firmware=keep was for this unit (a reinstall stick's, recover): not for the next
+		if grep -qiE '^[[:space:]]*firmware[[:space:]]*=[[:space:]]*keep[[:space:]]*$' "$FLASHTXT" 2>/dev/null; then
+			grep -viE '^[[:space:]]*firmware[[:space:]]*=' "$FLASHTXT" > "$FLASHTXT.new" && sync && mv -f "$FLASHTXT.new" "$FLASHTXT"
+		fi
 		sync
 		/usr/lib/openframe/bootrw close
 		[ "$(install_mode)" = "again" ] && set_install_mode yes
@@ -1728,7 +1768,11 @@ run_unit() {
 		*) fail "This unit's install is in a state OpenFrame Flash doesn't know ($STATE)." ;;
 	esac
 	finish
-	if [ "$MODE" = "boot" ]; then
+	if [ "$MODE" = "boot" ] && [ -n "$RESTORE_FAILED" ]; then
+		screen_restore_failed
+		sound failure
+		hold_page
+	elif [ "$MODE" = "boot" ]; then
 		if off_ready; then
 			screen_done "${UDIR##*/}"
 			sound success
@@ -1757,7 +1801,12 @@ already() {
 		if [ -d "$STATEDIR/restore/$CID" ]; then
 			UDIR=$D
 			log "the owner's things weren't put back last time: trying again"
-			restore_to_mmc
+			restore_to_mmc again
+			if [ -n "$RESTORE_FAILED" ]; then
+				screen_restore_failed
+				sound failure
+				hold_page
+			fi
 		fi
 		# A stick in use as a system (no OF-BACKUP) is this unit's system too: it starts.
 		if [ "$BACKUPDIR" != "$BACKUPMNT" ]; then
@@ -1849,6 +1898,9 @@ boot_mode() {
 		exit 0
 	fi
 	[[ "$(findmnt -n -o SOURCE /)" == /dev/mmcblk* ]] && exit 0
+	# Installing: the stick we run from never restarts us on an error (the image's errors=panic is
+	# for a system running from it), above all not in the middle of writing the firmware
+	mount -o remount,errors=continue / 2>/dev/null || log "couldn't set errors=continue on the stick's root"
 	# The firmware update the image's packages marked pending waits for the flash, which
 	# backs the unit up first and then does it itself (step 3): never of-firmware.service,
 	# whether the flash goes on or stops at its checks (no internal memory found, say).
