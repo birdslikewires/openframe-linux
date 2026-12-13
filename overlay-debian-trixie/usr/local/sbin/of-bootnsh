@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## of-bootnsh v26.12.1 (8th December 2026)
+## of-bootnsh v26.12.2 (13th December 2026)
 ##  Writes boot.nsh, the script the firmware's EFI shell runs at power-on, and
 ##  startup.nsh, which runs it.
 ##
@@ -127,6 +127,19 @@
 ##  the volume that has it. Whichever startup.nsh the shell finds first, its own
 ##  system starts. A boot.nsh without these lines (from before v26.11.10) is
 ##  rewritten in full.
+##
+##  Starts that never come up are counted, so a system that can't start (damage on the
+##  internal memory, say) ends on a message rather than restarting for ever (a kernel
+##  that panics restarts the unit after 20 s). boot.nsh marks each start (ofstart1, then
+##  ofstart2, then ofstart3, after BlwMac.efi, which resets the unit itself), and
+##  of-kernel-check takes the marks away once the unit's been up a minute and a half. With
+##  the third already marked, three starts in a row haven't come up: boot.nsh clears the
+##  screen, says the OpenFrame needs reinstalling and where to find out how, and waits,
+##  starting nothing. That start moves ofstart3 aside (to ofagain1, up to ofagain5), so
+##  switching off and on again tries once more, five times over. The kernel's trial (above) has its two tries and the previous kernel's
+##  within those three. A stick with its own startup.nsh starts as ever: the marks are on
+##  the internal memory's boot volume. A boot.nsh without these lines (from before v26.12.2)
+##  is rewritten in full.
 ##
 ##  Runs of this one at a time take turns (a lock in /run), so two at once (say
 ##  of-identifier and of-netplan at first boot) can't undo each other's boot.nsh.
@@ -340,6 +353,37 @@ switch_lines() {
 }
 SWITCHLINES=9
 
+# The start's count (see the notes at the top), on the volume switch_lines made current: a
+# fourth start after three that never came up goes to the message (failed_lines) instead.
+count_lines() {
+	printf 'if exist ofstart3 then\n  goto offailed\nendif\n'
+	printf 'if exist ofstart2 then\n  echo 3 > ofstart3\nendif\n'
+	printf 'if exist ofstart1 then\n  echo 2 > ofstart2\nendif\n'
+	printf 'echo 1 > ofstart1\n'
+}
+
+# The end of boot.nsh: what a start that didn't come up three times shows, the screen cleared
+# (the firmware's bird is on it), with the script's lines no longer shown, then nothing
+# started: the shell sits at its prompt. A kernel or GRUB that comes straight back goes
+# past it, as before these lines. The firmware's shell has no rm, and its mv won't replace
+# a file, so ofstart3 is moved aside to the first of ofagain1-5 not there yet: so switching
+# off and on tries once more, five times over.
+failed_lines() {
+	local N
+	printf 'goto ofend\n:offailed\necho -off\n'
+	for N in 1 2 3 4 5; do printf 'mv ofstart3 ofagain%d\n' $N; done
+	printf 'cls\n'
+	printf 'echo "%s"\n' \
+		"" \
+		"  The OpenFrame couldn't start, and needs reinstalling." \
+		"" \
+		"  Please visit birdslikewires.net/openframe-failure on a computer or phone," \
+		"  and we'll show you how." \
+		"" \
+		"  To try again, switch off and on again."
+	printf ':ofend\n'
+}
+
 # Copies app $2 (BlwMac.efi, BlwMmcFix.efi, grubq.efi) to the boot volume if
 # boot.nsh ($1) runs it and it's missing or old.
 install_efi() {
@@ -458,6 +502,11 @@ fi
 # damaged one): a failed start of it would go on to the next kernel line, a second kernel in
 # one start, which hangs
 if [[ $MACONLY -eq 1 ]] && grep -q "vmlinuz-prev" "$BOOTNSH" 2>/dev/null && [ ! -s "$BOOTDIR/$PREVEFI" ]; then
+	MACONLY=0
+fi
+
+# So is one without the start's count (from before v26.12.2).
+if [[ $MACONLY -eq 1 ]] && ! grep -q "ofstart1" "$BOOTNSH" 2>/dev/null; then
 	MACONLY=0
 fi
 
@@ -706,6 +755,7 @@ if [[ "$MODE" == "stub" ]]; then
 	{
 		switch_lines "$MARKER"
 		mac_lines
+		count_lines
 		if [ $MMCFIX -eq 1 ]; then
 			# The kernel only if BlwMmcFix.efi worked (the shell's lasterror is 0), else GRUB.
 			printf 'BlwMmcFix.efi\nif %%lasterror%% == 0 then\n'
@@ -714,6 +764,7 @@ if [[ "$MODE" == "stub" ]]; then
 		else
 			kernel_lines ""
 		fi
+		failed_lines
 	} > "$NEWNSH"
 
 else
@@ -727,7 +778,9 @@ else
 	{
 		switch_lines "$MARKER"
 		mac_lines
+		count_lines
 		printf '%s\n' "$GRUBEFI"
+		failed_lines
 	} > "$NEWNSH"
 
 fi

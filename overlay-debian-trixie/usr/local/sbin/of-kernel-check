@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## of-kernel-check v26.11.2 (24th November 2026)
+## of-kernel-check v26.12.1 (13th December 2026)
 ##  Settles a new kernel's trial (see of-bootnsh), and checks the kernels on the boot
 ##  volume, once the unit's been up a minute and a half (of-kernel-check.timer). A kernel update keeps the kernel before it as
 ##  vmlinuz-prev.efi on the boot volume and marks the new one on trial (oftrial, its
@@ -20,6 +20,10 @@
 ##      vmlinuz-prev.efi (noted as a failure, as above), before the shell has to find it:
 ##      after failing to start a file, the next kernel it starts hangs early on. A damaged
 ##      vmlinuz-prev.efi goes, so nothing falls back to it.
+##
+##  Every start: the start's count (ofstart1-3, and ofagain1-5, from boot.nsh; see
+##  of-bootnsh) goes, since this start came up: three in a row that don't, and boot.nsh
+##  says the OpenFrame needs reinstalling instead of starting it again.
 ##
 ##  The previous kernel stays as vmlinuz-prev.efi until the next update replaces it, so
 ##  a kernel that later stops starting (a damaged file) still has one to fall back on.
@@ -123,6 +127,15 @@ finish() {
 	[ -n "$BOOTNSH" ] && /usr/local/sbin/of-bootnsh >/dev/null 2>&1
 	exit 0
 }
+
+# This start came up: its count goes (see the notes at the top)
+if compgen -G "$BOOT/ofstart[1-3]" >/dev/null || compgen -G "$BOOT/ofagain[1-5]" >/dev/null; then
+	if /usr/lib/openframe/bootrw open; then
+		rm -f "$BOOT"/ofstart[1-3] "$BOOT"/ofagain[1-5]
+		sync
+		/usr/lib/openframe/bootrw close
+	fi
+fi
 
 marks || grep -qw ofkernel=prev /proc/cmdline || finish
 
