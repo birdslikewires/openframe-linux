@@ -1,3 +1,8 @@
+26.12.33	The OpenFrame writes less to its internal memory during updates, and never erases any of it while it runs.
+26.12.31	The OpenFrame writes much less to its internal memory while it's idle.
+26.12.30	The OpenFrame now checks its filesystem in full each time it starts, and repairs it by itself.
+26.12.29	Each night, before updating, the OpenFrame checks its system on the internal memory for damage, and puts damaged files right by itself.
+26.12.28	The internal memory is no longer trimmed each week, as a precaution for its age.
 26.12.27	Updates no longer install or restart the OpenFrame around an alarm, and erasing the OpenFrame clears its alarms.
 26.12.26	Updates no longer restart the OpenFrame just before an alarm, or while one is ringing.
 26.12.23	Photos now has up to 64 MB on the OpenFrame, roughly a thousand photos, so there's always room for the system and your apps.

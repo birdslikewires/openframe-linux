@@ -1,0 +1,36 @@
+Package: openframe-scripts
+Version: 26.12.33
+Architecture: all
+Maintainer: OpenFrame <andy@dvsn.net>
+Depends: bash, dosfstools, e2fsprogs, yq, openframe-resampler, dbus-broker
+Filename: pool/trixie-testing/openframe-scripts_26.12.33_all.deb
+Size: 288084
+MD5sum: 9cf7a56bc5fbac5595ef78589faa6792
+SHA1: f6298ddfe704cf58e64b6ab47ee44021c84c87e3
+SHA256: be67883ff956e91c1fb18a2eda960b1dab44c3da1ed89eb8b4029003e84e8968
+Section: admin
+Priority: optional
+Description: OpenFrame management scripts
+ Scripts for managing OpenFrame devices: booting, power cuts, the screen, sound, the
+ network and the settings folder on OF-BOOT.
+
+Package: openframe-sprite-support
+Version: 26.12.33
+Architecture: all
+Maintainer: OpenFrame <andy@dvsn.net>
+Depends: openframe-scripts (= 26.12.33), plymouth, python3-apt, cifs-utils, curl
+Breaks: openframe-scripts (<< 26.12.33)
+Replaces: openframe-scripts (<< 26.12.33)
+Filename: pool/trixie-testing/openframe-sprite-support_26.12.33_all.deb
+Size: 66002
+MD5sum: 9482ae484329ea40fd76b08d7f065056
+SHA1: fcfc6f5e6cf79b08a800f1141ad6d859553fcd23
+SHA256: 176f0757ad93c9acb64c0db9ad0aeb794a717d168a311dca0321905df46dded6
+Section: admin
+Priority: optional
+Description: OpenFrame scripts for Sprite, the touch shell
+ The parts of the OpenFrame scripts that only Sprite and its apps use: automatic updates,
+ the owner's media and music folders, OpenFrame Flash, erasing for the next owner, the
+ boot splash and the apps repository. Sprite depends on it. Removing both
+ ('of-settings vanilla') leaves plain Debian on OpenFrame hardware.
+
