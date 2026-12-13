@@ -164,7 +164,7 @@ already_() {    # already_ <name> <OF-BACKUP: yes|no> <want: starts|waits|holds>
 	local got=neither
 	grep -q "COUNTDOWN Starting the system from this stick" <<< "$out" && ! grep -q POWEROFF <<< "$out" && got=starts
 	! grep -q "COUNTDOWN\|POWEROFF" <<< "$out" && grep -q "would wait for the stick to come out" <<< "$out" &&
-		grep -q "Remove the stick, and the OpenFrame switches off" "$T/tty" && got=waits
+		grep -q "Remove the stick, and the OpenFrame powers off" "$T/tty" && got=waits
 	! grep -q "COUNTDOWN\|POWEROFF" <<< "$out" && grep -q "would hold this page for good" <<< "$out" &&
 		grep -q "Remove the stick, then switch the OpenFrame off and on again" "$T/tty" && got=holds
 	if [ "$got" = "$3" ] && ! grep -q AFTER-ALREADY <<< "$out" && grep -q "Already installed" "$T/tty"; then ok "$1: $got"

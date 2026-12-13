@@ -410,7 +410,7 @@ panel_draw() {
 	OUT=$(band "$B_BLU" "$(kv "$BUNDLEINFO" name)")
 	OUT+=$(at $R_INTRO 4 "Installing a new system onto this OpenFrame's internal memory." "$C_WHT" 1)
 	if [ "$P_ID" = "fwupdate" ]; then
-		OUT+=$(at $((R_INTRO + 1)) 4 "Writing the new firmware now. Please don't power off!" "$C_YEL" 1)
+		OUT+=$(at $((R_INTRO + 1)) 4 "${FW_AGAIN:-Writing the new firmware now.} Please don't power off!" "$C_YEL" 1)
 	else
 		OUT+=$(at $((R_INTRO + 1)) 4 "Please don't power off or remove the stick!" "$C_YEL" 1)
 	fi
@@ -540,8 +540,8 @@ screen_done() {
 	else
 		message "$B_GRN" "Done" "${C_LGN}√  ${C_WHT}The new system is installed on the internal memory." "" \
 			"${C_GRY}Backups:  $(backups_at "$1")" "" \
-			"${C_WHT}Remove the stick, and the OpenFrame switches off." \
-			"Then switch it on again to start the new system."
+			"${C_WHT}Remove the stick, and the OpenFrame powers off." \
+			"Switch it off and on again to start the new system."
 	fi
 }
 
@@ -559,8 +559,8 @@ screen_already() {
 	elif [ "$BACKUPDIR" = "$BACKUPMNT" ]; then
 		message "$B_BRN" "Already installed" "This OpenFrame was installed from this stick$WHEN." "" \
 			"${C_GRY}Backups:  $(backups_at "$1")" "" \
-			"Remove the stick, and the OpenFrame switches off. Then switch it on again to start" \
-			"the new system." "" \
+			"Remove the stick, and the OpenFrame powers off." \
+			"Switch it off and on again to start the new system." "" \
 			"To install again, set flash=again in the stick's settings/flash.txt."
 	else
 		message "$B_BRN" "Already installed" "This OpenFrame was installed from this stick$WHEN." "" \
@@ -1216,6 +1216,9 @@ fw_dumps_prune() {
 # The firmware just written, for the panel's bottom line: it runs from the next start,
 # so until then the unit still reports the one it started with.
 FW_WRITTEN=""
+# After a write that didn't verify, the panel's yellow line says it's being written again
+# (and which try), in place of "Writing the new firmware now.", for as long as that goes on.
+FW_AGAIN=""
 
 # Step 3, when the firmware needs updating: of-firmware-update, there and then, its
 # progress on the panel at boot (a line on the terminal by hand). $1 is what its check
@@ -1344,15 +1347,21 @@ fw_update() {
 					kv_set "$UDIR/info.txt" state firmware-failed
 					fw_failed
 				fi
-				[ -n "$SCREEN" ] || echo
-				message "$B_RED" "Don't power off" \
-					"${C_LRD}The firmware didn't write correctly, so we're writing it again." "" \
-					"${C_YEL}Please don't power off! The OpenFrame may not start up again if the power goes now." "" \
-					"${C_GRY}Trying again (try $((TRY + 1)) of $FW_MAXTRIES next)."
-				sound failure
-				if (( TRY < 3 )); then sleep 5; else sleep 60; fi
-				# The working screen again, drawn on a clear panel.
-				P_DRAWN="" ;;
+				# Said on the working panel, where it stays while the next try waits and runs: no
+				# red page, and no sound, for something we're putting right ourselves.
+				FW_AGAIN="Writing the firmware again (try $((TRY + 1)) of $FW_MAXTRIES)."
+				if [ -n "$SCREEN" ]; then
+					tty_out "$(at $((R_INTRO + 1)) 4 "$FW_AGAIN Please don't power off!" "$C_YEL" 1)"
+				else
+					echo; echo "The firmware didn't write correctly. $FW_AGAIN Please don't power off!"
+				fi
+				if (( TRY < 3 )); then T=5; else T=60; fi
+				for (( ; T > 0; T-- )); do
+					P_LABEL="Trying again in $T second$([ $T -gt 1 ] && echo s)"
+					progress 0 1
+					progress_line "$P_LABEL"
+					sleep 1
+				done ;;
 		esac
 	done
 }

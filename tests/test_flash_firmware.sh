@@ -95,6 +95,10 @@ case_ "not recognised"                              3         stop
 case_ "locked: restart once"                        4         restart
 case_ "still locked after the restart"              4         stop yes
 case_ "didn't verify, then updated"                 2,0       carry-on
+# (said on the working panel, in its yellow line, with the wait counted down: no red page)
+if grep -q "Writing the firmware again (try 2 of 10). Please don't power off!" "$T/tty" && grep -q "Trying again in 5 seconds" "$T/tty" &&
+   ! grep -q "Don't power off" "$T/tty"; then echo "ok   the retry is said on the working panel, no red page"
+else echo "FAIL the retry isn't said on the working panel"; FAILS=$((FAILS + 1)); fi
 case_ "didn't verify, then 'nothing written' (1)"   2,1,0     carry-on
 case_ "didn't verify, then not recognised (3)"      2,3,0     carry-on
 case_ "didn't verify, then locked (4)"              2,4,0     carry-on
