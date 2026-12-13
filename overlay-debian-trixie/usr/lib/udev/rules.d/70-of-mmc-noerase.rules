@@ -1,0 +1,3 @@
+# No discards (erases) sent to the internal memory while the system runs from it: see
+# /usr/lib/openframe/mmc-noerase.
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="mmcblk[0-9]*", RUN+="/usr/lib/openframe/mmc-noerase %k"

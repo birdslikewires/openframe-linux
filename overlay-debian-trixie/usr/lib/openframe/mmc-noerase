@@ -1,0 +1,18 @@
+#!/bin/sh
+# mmc-noerase <disk>: no discards (erases) sent to the internal memory while the system runs
+# from it (udev, 70-of-mmc-noerase.rules, as the disk appears; openframe-scripts' postinst).
+#
+# The OpenFrame 1's MMC (2009) has no TRIM: a discard becomes an erase of whole 512 KiB groups,
+# which a card that old gains nothing from, and which the OpenPeak system never sent it. Its
+# firmware has lost data by itself, so nothing that runs here erases it: not fstrim, mkfs or
+# anything else (they're told the card can't). Only when the root is on it, so OpenFrame Flash,
+# running from a USB stick, still erases the card before it writes a new system.
+D=$1
+case "$D" in mmcblk[0-9]|mmcblk[0-9][0-9]) ;; *) exit 0 ;; esac
+ROOT=$(mountpoint -d / 2>/dev/null) || exit 0
+for P in /sys/block/"$D"/"$D"p*/dev; do
+	[ -r "$P" ] && [ "$(cat "$P")" = "$ROOT" ] || continue
+	echo 0 > /sys/block/"$D"/queue/discard_max_bytes 2>/dev/null
+	exit 0
+done
+exit 0

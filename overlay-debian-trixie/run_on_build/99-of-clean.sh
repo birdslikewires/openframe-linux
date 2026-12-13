@@ -26,7 +26,10 @@ sleep 2
 # Remove documentation.
 echo
 echo "Removing documentation and man pages..."
-rm -rf /usr/share/doc /usr/share/man /usr/share/doc-base
+# (what's in the folders, not the folders: dpkg puts the copyright files back in doc, and recreating
+# a folder other packages list too has it rewrite their lists, a burst of synced writes on a new
+# system's first update)
+for d in /usr/share/doc /usr/share/man /usr/share/doc-base; do [ -d "$d" ] && find "$d" -mindepth 1 -delete; done
 echo
 
 # Translated program messages. dpkg leaves them out from now on (dpkg.cfg.d/

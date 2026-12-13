@@ -7,8 +7,9 @@
 #  files. Each is enabled once per system, so disabling one afterwards sticks.
 #
 #  On every install it brings the clock's floor up to date, has the root filesystem checked in
-#  full at every start (its maximum mount count 1) and mounted with lazytime, applies the
-#  writeback setting,
+#  full at every start (its maximum mount count 1), made read-only on errors and mounted with
+#  lazytime, stops discards to the internal memory the system runs from, applies the writeback
+#  setting,
 #  keeps the apt repositories' keyrings to the key this package ships, writes ALSA's default
 #  again, restarts the backlight service and rewrites boot.nsh, so what's new takes effect
 #  at once rather than at the next start.
@@ -129,16 +130,30 @@ case "$1" in
 		# root marked clean. The OpenFrame 1's MMC can damage the filesystem's own records by
 		# itself, with no error, while the kernel goes on using its good copies in memory; at the
 		# next start the bad copies are read, and the system may not start at all. A full check
-		# finds and repairs them first. It takes about two seconds on an OpenFrame 1. Images are
-		# made so (of-imgcreate.sh); this sets it on systems made before.
+		# finds and repairs them first. It takes about two seconds on an OpenFrame 1. And an error
+		# the kernel finds makes the root read-only, from the moment it's mounted (fstab's
+		# errors=remount-ro only takes over once it's mounted again, writable). Images are made so
+		# (of-imgcreate.sh); this sets them on systems made before.
 		if ! in_chroot; then
 			case "$(findmnt -n -o FSTYPE / 2>/dev/null)" in
 				ext2|ext3|ext4)
 					ROOTDEV=$(findmnt -n -o SOURCE / 2>/dev/null)
-					if [ "$(dumpe2fs -h "$ROOTDEV" 2>/dev/null | sed -n 's/^Maximum mount count: *//p')" != 1 ]; then
+					SB=$(dumpe2fs -h "$ROOTDEV" 2>/dev/null)
+					if [ "$(printf '%s\n' "$SB" | sed -n 's/^Maximum mount count: *//p')" != 1 ]; then
 						tune2fs -c 1 "$ROOTDEV" >/dev/null 2>&1 || true
+					fi
+					if [ -n "$SB" ] && [ "$(printf '%s\n' "$SB" | sed -n 's/^Errors behavior: *//p')" != "Remount read-only" ]; then
+						tune2fs -e remount-ro "$ROOTDEV" >/dev/null 2>&1 || true
 					fi ;;
 			esac
+		fi
+
+		# No discards (erases) sent to the internal memory while the system runs from it, from now
+		# on (and at every start, 70-of-mmc-noerase.rules): see /usr/lib/openframe/mmc-noerase.
+		if ! in_chroot; then
+			for D in /sys/block/mmcblk[0-9]*; do
+				[ -e "$D" ] && /usr/lib/openframe/mmc-noerase "${D##*/}" || true
+			done
 		fi
 
 		# The root mounted with lazytime, from now on and in fstab (as images are made, see
@@ -151,7 +166,7 @@ case "$1" in
 				ext2|ext3|ext4)
 					if awk '$2 == "/" && $1 !~ /^#/ && $4 !~ /(^|,)lazytime(,|$)/ { f = 1 } END { exit !f }' /etc/fstab; then
 						sed -E '/^[^#[:space:]]+[[:space:]]+\/[[:space:]]/ s/^([^[:space:]]+[[:space:]]+\/[[:space:]]+[^[:space:]]+[[:space:]]+)([^[:space:]]+)/\1\2,lazytime/' /etc/fstab > /etc/fstab.new &&
-							mv -f /etc/fstab.new /etc/fstab || rm -f /etc/fstab.new
+							sync /etc/fstab.new && mv -f /etc/fstab.new /etc/fstab || rm -f /etc/fstab.new
 					fi
 					findmnt -n -o OPTIONS / | grep -qw lazytime || mount -o remount,lazytime / 2>/dev/null || true ;;
 			esac

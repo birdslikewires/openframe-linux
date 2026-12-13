@@ -24,6 +24,7 @@ CAP=$((64 * 1024))       # KiB at most for owners' files here: Photos' pictures,
 COPYSLACK=$((32 * 1024)) # KiB left free while the stock files are copied in, before the partition they came from is added
 QUOTA=/usr/lib/openframe/media-quota
 LOCK=/run/openframe-media.lock
+AVAILFILE=/run/openframe-media/avail   # the free space (KiB) at the last limit set
 
 say() { echo "media: $*"; }
 kv() { sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -1; }
@@ -144,16 +145,24 @@ limit() {
 	quota_ready || return 0
 	# The folder and everything in it in the project (new files inherit it: +P).
 	[ "$(lsattr -pd "$MEDIA" 2>/dev/null | awk '{ print $1 }')" = "$MEDIAPROJ" ] || chattr -R -p "$MEDIAPROJ" +P "$MEDIA" 2>/dev/null
+	# Nothing to do if the free space is within 1 MiB of what it was at the last setting, since this
+	# start (in /run): files put in the folder take the same off the free space as they add to what
+	# it holds, so the limit would come out the same. Even a lookup of the quota writes to the internal
+	# memory, every five minutes.
+	avail=$(df --output=avail -k / | tail -1 | tr -d ' ')
+	last=$(cat "$AVAILFILE" 2>/dev/null)
+	[[ "$last" =~ ^[0-9]+$ ]] && (( avail - last < 1024 && last - avail < 1024 )) && return 0
 	python3 -I "$QUOTA" on "$ROOTDEV" 2>/dev/null
 	used=$(python3 -I "$QUOTA" used "$ROOTDEV" "$MEDIAPROJ") || return 1
-	avail=$(df --output=avail -k / | tail -1 | tr -d ' ')
 	lim=$(( used + (avail > MARGIN ? avail - MARGIN : 0) ))
 	[ "$lim" -gt "$CAP" ] && lim=$(( used > CAP ? used : CAP ))
-	python3 -I "$QUOTA" set "$ROOTDEV" "$MEDIAPROJ" "$lim"
+	python3 -I "$QUOTA" set "$ROOTDEV" "$MEDIAPROJ" "$lim" &&
+		{ mkdir -p "${AVAILFILE%/*}"; echo "$avail" > "$AVAILFILE"; }
 }
 
 unlimit() {
 	mountpoint -q "$MEDIA" && return 0
+	rm -f "$AVAILFILE"
 	quota_ready || return 0
 	python3 -I "$QUOTA" set "$ROOTDEV" "$MEDIAPROJ" 0
 }
