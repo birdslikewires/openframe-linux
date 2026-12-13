@@ -9,9 +9,14 @@
 ##  or a clock still wrong (no clock battery), nothing's taken off the list. While they're fetched
 ##  and installed, the interface's update sign turns in the bar (of-update's lock held, its state
 ##  "installing", with the app going in), so the owner sees something's happening, an update
-##  doesn't start meanwhile, and switching off asks to wait for it.
+##  doesn't start meanwhile, and powering off asks to wait for it. An app that won't install (in
+##  the Shop, but failing as it goes in) is tried once a start, and after three starts it's taken
+##  off the list: the owner can install it again from the Shop. Only fetching the Shop's list is
+##  tried again, a minute apart, as the network comes.
 set -u
+export DEBIAN_FRONTEND=noninteractive
 LIST=/var/lib/openframe-restore/apps.list
+TRIES=/var/lib/openframe-restore/tries   # "app starts" for each app that's failed to install
 [ -s "$LIST" ] || exit 0
 say() { echo "restore: $*"; }
 # (dpkg may still be at work: started by openframe-sprite-support's postinst, it's mid-install)
@@ -43,14 +48,22 @@ idle() {
 	flock -u 9; exec 9>&-
 	BUSY=""
 }
-trap idle EXIT
+trap 'idle; apt-get clean 2>/dev/null' EXIT
 trap 'exit 143' TERM INT
+# How many starts app $1 has failed to install at
+tries() { awk -v p="$1" '$1 == p { print $2 }' "$TRIES" 2>/dev/null | grep . || echo 0; }
+FAILED=" "   # the apps that failed this start: not tried again till the next
 while (( SECONDS < 3300 )); do
 	mapfile -t WANT < <(grep -E '^ofapp-[a-z0-9-]+$' "$LIST" | while read -r P; do
+		[[ "$FAILED" == *" $P "* ]] && continue
 		dpkg-query -W -f '${db:Status-Abbrev}' "$P" 2>/dev/null | grep -q '^.i' || echo "$P"; done)
+	if (( ${#WANT[@]} == 0 )) && [ "$FAILED" != " " ]; then
+		say "the apps that wouldn't install are tried again at the next start"
+		exit 1
+	fi
 	if (( ${#WANT[@]} == 0 )); then
 		say "the apps are back"
-		rm -f "$LIST"; rmdir /var/lib/openframe-restore 2>/dev/null
+		rm -f "$LIST" "$TRIES"; rmdir /var/lib/openframe-restore 2>/dev/null
 		systemctl start --no-block sprite-services.service 2>/dev/null
 		exit 0
 	fi
@@ -66,13 +79,25 @@ while (( SECONDS < 3300 )); do
 		busy "$P"
 		apt-get install -y -q $LOCKWAIT "$P" && continue
 		# one that can't be had: gone from the Shop (the list fetched, without it)?
-		apt-cache policy "$P" 2>/dev/null | grep -q "https\?://$APPS" || { say "$P isn't in the Shop any more"; sed -i "/^$P\$/d" "$LIST"; }
+		if ! apt-cache policy "$P" 2>/dev/null | grep -q "https\?://$APPS"; then
+			say "$P isn't in the Shop any more"; sed -i "/^$P\$/d" "$LIST"; continue
+		fi
+		# in the Shop, but it won't install: not again this start, and off the list after three
+		N=$(( $(tries "$P") + 1 ))
+		FAILED+="$P "
+		if (( N >= 3 )); then
+			say "$P wouldn't install, at three starts: taken off the list"
+			sed -i "/^$P\$/d" "$LIST"
+		else
+			say "$P wouldn't install (start $N of 3)"
+			{ awk -v p="$P" '$1 != p' "$TRIES" 2>/dev/null; echo "$P $N"; } > "$TRIES.new" && mv -f "$TRIES.new" "$TRIES"
+		fi
 	done
-	apt-get clean
 	idle
 	(( SECONDS < 3300 )) || break
 	# (straight round again if they're all in now, to finish; otherwise a minute's wait)
-	grep -E '^ofapp-[a-z0-9-]+$' "$LIST" | while read -r P; do dpkg-query -W -f '${db:Status-Abbrev}' "$P" 2>/dev/null | grep -q '^.i' || echo "$P"; done | grep -q . && sleep 60
+	grep -E '^ofapp-[a-z0-9-]+$' "$LIST" | while read -r P; do [[ "$FAILED" == *" $P "* ]] && continue
+		dpkg-query -W -f '${db:Status-Abbrev}' "$P" 2>/dev/null | grep -q '^.i' || echo "$P"; done | grep -q . && sleep 60
 done
 say "the apps couldn't all be installed again: tried again at the next start"
 exit 1

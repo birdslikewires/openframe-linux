@@ -3,7 +3,8 @@
 Description=Install the apps this OpenFrame had again
 ConditionPathExists=/var/lib/openframe-restore/apps.list
 Wants=network-online.target
-After=network-online.target
+# (after a half-installed package is mended, should the power have gone mid-install)
+After=network-online.target of-dpkg-recover.service
 
 [Service]
 # (not oneshot: the system's start isn't held up while it waits for the network)
