@@ -42,9 +42,9 @@ BBM=$(sed -n 's/.*Block bitmap at \([0-9]*\).*/\1/p' <<< "$G0")
 ITAB=$(sed -n 's/.*Inode table at \([0-9]*\)-.*/\1/p' <<< "$G0")
 DATA=$(debugfs -R "bmap /zoneinfo/UTC 0" "$IMG" 2>/dev/null)
 
-# poke <copy> <block> <how>: a copy of the image, one block of it changed
+# poke <copy> <block> <how>: a copy of the image (or of $FROM), one block of it changed
 poke() {
-	cp "$IMG" "$T/$1"
+	cp "${FROM:-$IMG}" "$T/$1"
 	python3 - "$T/$1" "$2" "$3" <<'EOF'
 import sys, os
 path, block, how = sys.argv[1], int(sys.argv[2]), sys.argv[3]
@@ -99,6 +99,21 @@ inodes "damaged inodes counted (ORed in)" "$T/or.img" some
 inodes "damaged inodes counted (zeros)" "$T/zeros.img" some
 inodes "a bitmap isn't inodes" "$T/bbm.img" none
 inodes "a fresh root has none" "$IMG" none
+# A damaged inode bitmap: the table is still looked at (every inode that isn't empty), and a
+# damaged descriptor leaves its group's inodes unknown
+IBM=$(sed -n 's/.*Inode bitmap at \([0-9]*\).*/\1/p' <<< "$G0")
+poke ibm.img "$IBM" flip;      meta "a bit flipped in group 0's inode bitmap" "$T/ibm.img" damaged "inode bitmap"
+inodes "an inode bitmap damaged, the table sound" "$T/ibm.img" none
+FROM=$T/ibm.img poke ibmor.img "$ITAB" or
+inodes "an inode bitmap damaged and the table too: counted" "$T/ibmor.img" some
+unknown() {   # unknown <name> <image> <want>
+	local out n
+	out=$(python3 "$SRC" image "$2" 0 2>&1)
+	n=$(sed -n 's/^metadata_unknown=//p' <<< "$out")
+	if [ "$n" = "$3" ]; then ok "$1: $3"; else bad "$1: wanted $3" "$out"; fi
+}
+unknown "a group descriptor damaged: its inodes unknown" "$T/gd.img" 1
+unknown "a fresh root: none unknown" "$IMG" 0
 
 # The file check, on bc as installed here
 files() {   # files <name> <want rc> <what the output must say>
@@ -137,6 +152,12 @@ mv /var/lib/dpkg/info/bc.list "$T/"
 files "bc's list lost" 1 "bc.list (missing)"
 mv "$T/bc.list" /var/lib/dpkg/info/
 files "bc's records back" 0 "all as installed"
+# The folders the image empties, gone altogether (as images made before 26 November left them,
+# and of-clean does): no loss, though bc's list names them
+mkdir -p "$T/kept"; for d in /usr/share/man /usr/share/doc; do [ -d "$d" ] && cp -a "$d" "$T/kept/"; rm -rf "$d"; done
+grep -qx /usr/share/man /var/lib/dpkg/info/bc.list || grep -qx /usr/share/doc /var/lib/dpkg/info/bc.list || bad "bc's list names neither /usr/share/man nor /usr/share/doc: the next case tests nothing"
+files "/usr/share/man and /usr/share/doc gone altogether" 0 "all as installed"
+for d in man doc; do [ -d "$T/kept/$d" ] && cp -a "$T/kept/$d" /usr/share/; done
 
 # Everything installed here, as it is: nothing missing or damaged
 out=$(python3 "$SRC" check --files 2>&1); rc=$?
@@ -155,6 +176,25 @@ cp -a /usr/bin/dash "$T/dash.orig"; printf 'x' | dd of=/usr/bin/dash bs=1 seek=1
 crit "dash damaged: critical" dash dash
 cp -a "$T/dash.orig" /usr/bin/dash
 crit "dash back: nothing critical" dash ""
+
+# Which damaged inodes the system needs: a critical package's file and the folders above it, the
+# filesystem's own inodes, and not a file of the owner's (looked up here, on the container's root)
+python3 - "$SRC" > "$T/ci.out" 2>&1 <<'EOF'
+import importlib.machinery, importlib.util, os, sys
+loader = importlib.machinery.SourceFileLoader("verify", sys.argv[1])
+spec = importlib.util.spec_from_loader("verify", loader)
+v = importlib.util.module_from_spec(spec)
+loader.exec_module(v)
+open("/root/photo.jpg", "w").close()
+dash, lib, mine = os.lstat("/usr/bin/dash").st_ino, os.lstat("/usr/lib").st_ino, os.lstat("/root/photo.jpg").st_ino
+hit = v.critical_inodes([dash, lib, mine, 8])
+print("dash", dash in hit, "lib", lib in hit, "mine", mine in hit, "journal", 8 in hit)
+crit = v.critical()
+print("libacl1", "libacl1" in crit, "bc", "bc" in crit)
+EOF
+if grep -qx "dash True lib True mine False journal True" "$T/ci.out"; then ok "damaged inodes the system needs, looked up"; else bad "damaged inodes the system needs, looked up" "$(cat "$T/ci.out")"; fi
+# critical() follows dependencies: libacl1 (coreutils needs it), not bc
+if grep -qx "libacl1 True bc False" "$T/ci.out"; then ok "critical packages: dependencies followed"; else bad "critical packages: dependencies followed" "$(cat "$T/ci.out")"; fi
 
 # The results can't be kept: said, and the exit code says so, with no traceback
 touch "$T/afile"

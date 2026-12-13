@@ -33,9 +33,15 @@
 # depend on. A damaged one is named in critical=, so of-update can tell damage it can mend from
 # damage that needs the system installing again.
 #
+# A damaged inode is looked up: if it's one of the files or folders those packages install (or
+# their folders, some of /etc and /var/lib/dpkg, or the filesystem's own reserved inodes), the
+# boot-time check might delete what the system needs to start, so it counts in metadata_critical.
+# A group whose descriptor is damaged can't have its inodes looked at: metadata_unknown.
+#
 # Results in /var/lib/openframe-verify/status (key=value: checked, seconds, files, mib,
 # bad_files, bad_packages, critical, missing, metadata ok|damaged|unchecked, metadata_detail,
-# metadata_inodes: how many inodes are damaged) and
+# metadata_inodes: how many inodes are damaged, metadata_critical: how many of those the system
+# needs, metadata_unknown: groups whose inodes couldn't be looked at) and
 # damaged.list (package, path, why; tab-separated). The exit code is a sum: 1 if a package is
 # damaged, 2 if the metadata is, 4 if something couldn't be checked or the results couldn't be
 # kept; 0 if all's well. It's never more than 7 (anything else came from the shell or the kernel:
@@ -76,6 +82,11 @@ CRITICAL = ("systemd", "systemd-sysv", "udev", "libc6", "libc-bin", "util-linux"
             "apt", "kmod", "iproute2", "netplan.io", "wpasupplicant", "curl", "ca-certificates",
             "systemd-resolved", "systemd-timesyncd", "zram-tools", "python3-minimal", "openframe-scripts",
             "openframe-sprite-support", "openframe-sprite")
+# Also needed to start, though no package lists them (and every folder above what they list).
+KEY_PATHS = ("/etc/passwd", "/etc/group", "/etc/shadow", "/etc/gshadow", "/etc/fstab", "/etc/machine-id",
+             "/etc/hostname", "/etc/ld.so.cache", "/etc/nsswitch.conf", "/var/lib/dpkg/status",
+             "/var/lib/dpkg/available", "/var/lib/dpkg/diversions", "/var/lib/dpkg/statoverride")
+KEY_TREES = ("/etc/alternatives", "/etc/systemd", "/etc/netplan", "/var/lib/dpkg/info", "/var/lib/dpkg/alternatives")
 SETTLE = 40     # seconds between the reads of a suspect block
 BUF = 1 << 20   # O_DIRECT reads: 1 MiB at a time, aligned
 
@@ -154,8 +165,9 @@ def status_fields():
 
 def critical():
     """The packages the system can't start or mend itself without: CRITICAL, the running
-    kernel's and the essential ones (which nothing names as a dependency), with everything they depend on (every installed choice of an alternative, and
-    whatever provides a virtual package). Empty if dpkg's status can't be read."""
+    kernel's and the essential ones (which nothing names as a dependency), with everything they
+    depend on (every installed choice of an alternative, and whatever provides a virtual
+    package). Empty if dpkg's status can't be read."""
     try:
         pk = status_fields()
     except OSError:
@@ -258,7 +270,9 @@ def check_records(only, div, excl):
             d = div.get(path)
             if d and os.path.lexists(d[0]):
                 continue
-            if any(fnmatch.fnmatchcase(path, p) for p in excl):
+            # (or the folder such a pattern is about: images made before 26 November deleted
+            # /usr/share/man and the like outright, not just what's in them, as of-clean does)
+            if any(fnmatch.fnmatchcase(path, p) or (p.endswith("/*") and path == p[:-2]) for p in excl):
                 continue
             missing += 1
             bad.append((name, path, "missing"))
@@ -411,7 +425,9 @@ def u16(b, o): return struct.unpack_from("<H", b, o)[0]
 def u32(b, o): return struct.unpack_from("<I", b, o)[0]
 
 
-damaged_inodes = 0
+damaged_inodes = []     # the damaged inodes' numbers, after a metadata check
+unknown_groups = 0      # groups whose inodes couldn't be looked at (their descriptor is damaged)
+first_ino = 11          # the first inode that isn't the filesystem's own
 
 
 def check_metadata(disk, settle=SETTLE):
@@ -438,6 +454,8 @@ def check_metadata(disk, settle=SETTLE):
     dsz = u16(sb, 0xFE) if incompat & 0x80 else 32
     groups = (blocks - first + bpg - 1) // bpg
     per_block = bs // isz
+    global first_ino
+    first_ino = u32(sb, 0x54) if u32(sb, 0x4C) >= 1 else 11
 
     def sb_bad(sbb):
         return crc(0xFFFFFFFF, sbb[:0x3FC]) != u32(sbb, 0x3FC)
@@ -494,17 +512,24 @@ def check_metadata(disk, settle=SETTLE):
                 continue
             b = loc(d, 0x4, 0x24)
             ibm = disk.read(b)
-            if bitmap_bad(d, ibm, ipg // 8, 0x1A, 0x3A):
+            # A damaged bitmap can't say which inodes are in use: every one below the descriptor's
+            # unused mark is looked at then, but for empty ones (never used, so zeros), if the
+            # table's been zeroed (INODE_ZEROED: otherwise a free one may hold anything).
+            trust = not bitmap_bad(d, ibm, ipg // 8, 0x1A, 0x3A)
+            if not trust:
                 bad.add(("inode bitmap", b, "group %d" % g))
-                continue
+                if not flags & 0x4:
+                    continue
             table = loc(d, 0x8, 0x28)
             used = ipg - (u16(d, 0x1C) | ((u16(d, 0x32) << 16) if dsz >= 64 else 0))
             nblk = (used + per_block - 1) // per_block
             data = disk.read(table, nblk) if nblk else b""
             for i in range(used):
-                if not ibm[i >> 3] & (1 << (i & 7)):
-                    continue
                 raw = data[i * isz:(i + 1) * isz]
+                if trust and not ibm[i >> 3] & (1 << (i & 7)):
+                    continue
+                if not trust and raw == bytes(isz):
+                    continue
                 why = inode_bad(g * ipg + i + 1, raw)
                 if why:
                     bad.add(("inode", table + i // per_block, "%d (%s)" % (g * ipg + i + 1, why)))
@@ -523,8 +548,9 @@ def check_metadata(disk, settle=SETTLE):
         still = {x for x in still & now if x[1] in same}
         if not still:
             return True, "%d in flux, settled" % len(first_bad)
-    global damaged_inodes
-    damaged_inodes = sum(1 for what, _, _ in still if what == "inode")
+    global damaged_inodes, unknown_groups
+    damaged_inodes = sorted(int(d.split(" ")[0]) for what, _, d in still if what == "inode")
+    unknown_groups = sum(1 for what, _, _ in still if what == "descriptor")
     kinds = {}
     for what, b, d in sorted(still):
         kinds.setdefault(what, []).append(d or str(b))
@@ -533,6 +559,45 @@ def check_metadata(disk, settle=SETTLE):
 
 
 # ---- results
+
+def critical_inodes(inodes):
+    """Which of these inodes (numbers on the root) the system needs to start: the filesystem's
+    own, and the files, links and folders of the critical packages and KEY_PATHS, as they're
+    found now (an inode's number stays while the kernel holds it, damaged on the card or not)."""
+    want = set(inodes)
+    hit = {i for i in want if i < first_ino}
+    try:
+        dev = os.lstat("/").st_dev
+    except OSError:
+        return want
+    paths = set(KEY_PATHS)
+    for t in KEY_TREES:
+        for top, dirs, files in os.walk(t):
+            paths.update(os.path.join(top, n) for n in dirs + files)
+    crit = critical()
+    for name, rec in (installed() if crit else []):
+        if name in crit:
+            for ext in (".list", ".md5sums", ".conffiles", ".preinst", ".postinst", ".prerm", ".postrm"):
+                paths.add(os.path.join(INFO, rec + ext))
+            try:
+                with open(os.path.join(INFO, rec + ".list"), errors="surrogateescape") as f:
+                    paths.update(l.rstrip("\n") for l in f)
+            except OSError:
+                pass
+    for p in list(paths):   # and every folder above them
+        while p not in ("", "/"):
+            p = os.path.dirname(p)
+            paths.add(p)
+    paths.add("/")
+    for p in paths:
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        if st.st_dev == dev and st.st_ino in want:
+            hit.add(st.st_ino)
+    return hit
+
 
 def write_status(kv, damaged):
     os.makedirs(VARDIR, exist_ok=True)
@@ -570,7 +635,8 @@ def run(argv):
     if len(argv) >= 4 and argv[1] == "image":
         ok, detail = check_metadata(Disk(argv[2], int(argv[3]), direct=False), settle=0)
         print("metadata=%s%s" % ({True: "ok", False: "damaged", None: "unchecked"}[ok], " (%s)" % detail if detail else ""))
-        print("metadata_inodes=%d" % (damaged_inodes if ok is False else 0))
+        print("metadata_inodes=%d" % (len(damaged_inodes) if ok is False else 0))
+        print("metadata_unknown=%d" % (unknown_groups if ok is False else 0))
         return 0 if ok else 2
     if len(argv) < 2 or argv[1] != "check":
         print("usage: verify check [--files|--metadata] [--packages P ...] | verify image <file> <offset>", file=sys.stderr)
@@ -603,9 +669,20 @@ def run(argv):
             ok, detail = (None, "no root device") if not dev else check_metadata(Disk(dev))
         except OSError as e:
             ok, detail = None, "couldn't read it: %s" % (os.strerror(e.errno) if e.errno else e)
+        except Exception as e:   # (what the files' check found is still kept)
+            ok, detail = None, "couldn't check: %s" % type(e).__name__
         kv["metadata"] = {True: "ok", False: "damaged", None: "unchecked"}[ok]
         kv["metadata_detail"] = detail
-        kv["metadata_inodes"] = damaged_inodes if ok is False else 0
+        kv["metadata_inodes"] = len(damaged_inodes) if ok is False else 0
+        kv["metadata_critical"] = 0
+        kv["metadata_unknown"] = unknown_groups if ok is False else 0
+        if ok is False and damaged_inodes:
+            try:
+                kv["metadata_critical"] = len(critical_inodes(damaged_inodes))
+            except Exception as e:   # can't tell: as if they all were
+                log("couldn't look the damaged inodes up: %s" % type(e).__name__)
+                kv["metadata_critical"] = len(damaged_inodes)
+            log("damaged inodes %s: %d the system needs" % (" ".join(map(str, damaged_inodes[:20])), kv["metadata_critical"]))
         log("the root's metadata: %s%s" % (kv["metadata"], " (%s)" % detail if detail else ""))
         if ok is False:
             rc |= 2
