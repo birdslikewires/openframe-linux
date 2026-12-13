@@ -65,6 +65,12 @@ jobs:
       - name: Test the flash's backups
         run: bash tests/test_flash_backup.sh
 
+      # recover, reinstalling from a USB stick: waiting for the network, a stick that fails twice
+      # rejected and another asked for, one taken out part way waited for again; then a stick
+      # made ready for real on a loop device (privileged container), the owner's things read back.
+      - name: Test reinstalling from a stick
+        run: bash tests/test_recover.sh
+
       # ssh-settings, which applies OF-BOOT/settings/ssh.txt: the password set and then
       # emptied in the file, the keys in a block of their own in authorized_keys. It needs
       # root and a user called of, so it runs in a Debian Trixie container of its own.

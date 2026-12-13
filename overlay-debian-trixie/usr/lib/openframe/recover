@@ -6,8 +6,9 @@
 ##  has no room for a copy of the system.
 ##
 ##    recover run      (of-recover.service, started by sprite-helper's recover-start) waits for a USB
-##                     stick of 2 GB or more to be put in (one that's too small is said, and another
-##                     waited for). Only a drive that wasn't plugged in when the owner first asked (since
+##                     stick big enough for the system and the owner's things (2 GB, or 4 GB or more
+##                     for a big collection of photos from the original system: min=, in GB) to be put
+##                     in (one that's too small is said, and another waited for). Only a drive that wasn't plugged in when the owner first asked (since
 ##                     the OpenFrame started) counts, by its serial number and size, so a music drive
 ##                     that's always plugged in is never the one erased, even taken out and put back.
 ##                     With one in, and udev done with it, the same on two looks a second apart, it says
@@ -27,21 +28,27 @@
 ##                     Flash puts on the new system. The owner's own files (/media/internal: Photos'
 ##                     pictures), the interface's (/var/lib/sprite: the home screen, the alarms) and
 ##                     the apps' (their data, which services are switched off, and which apps are
-##                     installed) go on the stick's system, in
+##                     installed) go on the stick's system (grown to hold them, if they need it), in
 ##                     /var/lib/openframe-flash/restore/<the MMC's CID>/, for OpenFrame Flash to put
-##                     back once it's installed. Then the OpenFrame restarts: a stick with a system on
+##                     back once it's installed, and are read back from the stick: nothing's ever left
+##                     out for want of room. Then the OpenFrame restarts: a stick with a system on
 ##                     it starts first, and OpenFrame Flash backs up the internal memory, reinstalls
-##                     it and switches off.
+##                     it and powers off.
 ##    recover status   how it's going: key=value lines from /run/of-recover/state: state (waiting;
 ##                     small, a stick too small is in; downloading, with percent, and gone=1 once the
 ##                     stick's taken out, till the write fails; checking, the same; copying;
 ##                     found, a stick's in and the go-ahead awaited, with name (its maker and model)
-##                     and token;
-##                     restarting; failed, with why: network, stick or copy), and stick (its size, MB)
+##                     and token; offline, the system can't be fetched: we wait for the network
+##                     (Wi-Fi or a cable), looking again every 15 s, or at once after sprite-helper's
+##                     recover-retry (/run/of-recover/retry); rejected, the stick didn't keep what was
+##                     written to it, twice: it's never used again in this run, and another's waited
+##                     for (name, its maker and model, while it's still in); restarting; failed, with
+##                     why: stick or copy, only for what another stick or the network can't put right),
+##                     stick (its size, MB) and min (the smallest stick that will do, GB)
 ##
-##  Each thing the damaged system needs may itself be damaged, so whatever fails says so (failed)
-##  and stops, leaving the stick as it is; the owner can try again, or make the stick on a computer.
-##  Stopped (sprite-helper's recover-cancel), it tidies up and leaves state=cancelled.
+##  A stick taken out part way is waited for again; one that doesn't keep what's written to it is
+##  tried once more, then rejected. Stopped (sprite-helper's recover-cancel), it tidies up and
+##  leaves state=cancelled.
 ##
 ##  Testing only: OF_RECOVER_URL=<an image's .img.gz> (its md5 at the same address with .md5 on the
 ##  end) in place of the latest release's, and OF_RECOVER_NOREBOOT=1 stops short of restarting.
@@ -51,9 +58,12 @@ RUNDIR=/run/of-recover
 STATE=$RUNDIR/state
 BASELINE=$RUNDIR/baseline   # the drives plugged in when the owner first asked: never used
 GO=$RUNDIR/go
+RETRY=$RUNDIR/retry         # the owner's Try again, while the network's away
+REJECTED=$RUNDIR/rejected   # sticks that didn't keep what was written to them: never again
 W=$RUNDIR/work
 API=https://api.github.com/repos/birdslikewires/openframe-linux/releases/latest
-MINSIZE=1900000000          # bytes: a 2 GB stick (they're sold a little under)
+MINGB=2                     # the smallest stick that will do, in GB (min_size), and in bytes
+MINSIZE=1900000000          # (sticks are sold a little under: 950,000,000 bytes a GB)
 IMGSIZE=1028128768          # an OpenFrame 1's internal memory, which the image is, for the percentage
 FLASHSTATE=var/lib/openframe-flash   # OpenFrame Flash's own folder, on the stick's system
 DEV=""; PID=""; SYS=""; RESTARTING=""
@@ -92,7 +102,7 @@ on_stop() {
 # Gone without saying why (an error the script didn't foresee): failed, not left looking busy.
 on_exit() {
 	case "$(sed -n 's/^state=//p' "$STATE" 2>/dev/null)" in
-		waiting|small|found|downloading|checking|copying) tidy; state failed why=stick ;;
+		waiting|small|found|downloading|checking|copying|offline|rejected) tidy; state failed why=stick ;;
 	esac
 }
 
@@ -114,6 +124,9 @@ same_stick() {
 root_disk() {
 	lsblk -n -d -o PKNAME "$(findmnt -n -o SOURCE /)" 2>/dev/null | head -1
 }
+
+# The root's disk's CID, which tells this unit's things from another's
+root_cid() { cat "/sys/block/$(root_disk)/device/cid" 2>/dev/null; }
 
 # The USB disks, a line each: sdX, then what tells it from another: its serial number, as udev
 # has it (made from its maker and model if it hasn't one), its size, and the ids of its partition
@@ -162,12 +175,41 @@ find_stick() {
 	while read -r D ID SP; do
 		[ -n "$D" ] || continue
 		grep -qxF -- "$ID" "$BASELINE" && continue
+		grep -qxF -- "$ID" "$REJECTED" 2>/dev/null && continue
 		SIZE=${ID##*:}
 		if (( SIZE >= MINSIZE )); then echo "$D $ID $SP"; return 0; fi
 		SMALL=$(( SIZE / 1000000 ))
 	done < <(usb_disks)
 	[ -n "$SMALL" ] && echo "small $SMALL"
 	return 0
+}
+
+# The owner's things as they'll go on the stick (the folders prepare_stick takes), in KiB: an
+# app's cache, which can be rebuilt, left out.
+OWNER=(media/internal var/lib/sprite var/lib/sprite-services var/lib/private/sprite-apps)
+owner_kib() {
+	local F A N T=0
+	for F in "${OWNER[@]}"; do
+		[ -e "/$F" ] || continue
+		N=$(du -sk "/$F" 2>/dev/null | cut -f1); [[ "$N" =~ ^[0-9]+$ ]] && T=$(( T + N ))
+	done
+	for A in /var/lib/private/sprite-apps/*/cache; do
+		[ -d "$A" ] || continue
+		N=$(du -sk "$A" 2>/dev/null | cut -f1); [[ "$N" =~ ^[0-9]+$ ]] && T=$(( T - N ))
+	done
+	echo $(( T > 0 ? T : 0 ))
+}
+
+# The smallest stick that holds the system and the owner's things ($1 KiB), with room to spare:
+# 2 GB for most (Photos keeps its pictures to 64 MB), more for a big collection of photos from the
+# original system. Sets MINGB and MINSIZE.
+min_size() {
+	local NEED G
+	NEED=$(( IMGSIZE + $1 * 1024 + 256 * 1048576 ))
+	for G in 2 4 8 16 32 64; do
+		MINGB=$G; MINSIZE=$(( G * 950000000 ))
+		(( NEED <= MINSIZE )) && return 0
+	done
 }
 
 # The stick's sectors read (sectors 3) or written (sectors 7) so far, from its stat; nothing
@@ -203,11 +245,11 @@ download() {
 	local S0 N P=0 RC
 	umount "$W/boot" "$W/root" 2>/dev/null
 	rm -rf "$W"; mkdir -p "$W"
+	# (before the readers start: they'd wait for ever on a pipe nothing writes)
+	same_stick && S0=$(sectors 7) || { say "the stick's been taken out"; return 2; }
 	mkfifo "$W/gz" "$W/raw" || return 1
 	md5sum < "$W/gz" > "$W/gz.md5" & local M1=$!
 	md5sum < "$W/raw" > "$W/raw.md5" & local M2=$!
-	S0=$(sectors 7)
-	same_stick || { say "the stick's been taken out"; return 2; }
 	( curl -fsL --connect-timeout 30 --speed-limit 2048 --speed-time 90 --retry 2 "$URL" | tee "$W/gz" |
 		gunzip -c | tee "$W/raw" | dd of="$DEV" bs=4M iflag=fullblock oflag=direct conv=nocreat 2> "$W/dd.log"
 	  echo "${PIPESTATUS[*]}" > "$W/rc" ) &
@@ -279,68 +321,94 @@ set_key() {
 	sync && mv -f "$F.new" "$F"
 }
 
-# The stick made a flash stick, with this unit's settings, and the owner's things on its system.
-prepare_stick() {
-	local P1 P2 F R LIST BK ROOM N FW
-	state copying
-	same_stick || { say "the stick's been taken out"; return 1; }
+# OpenFrame Flash's version, from its header (0 if it hasn't one)
+flash_version() { sed -n 's/^## flash v\([0-9][0-9.]*\) .*/\1/p' "$1" 2>/dev/null | head -1 | grep . || echo 0; }
+
+# The stick's partition $1's name (sda1; loop0p1, for the tests)
+part() { case "${DEV##*/}" in *[0-9]) echo "${DEV##*/}p$1" ;; *) echo "${DEV##*/}$1" ;; esac; }
+
+# The stick's system grown by $1 bytes, unmounted, for owner's things that won't fit as it is
+# (of-expand, as the stick first starts, puts OF-BACKUP after it, in what's left).
+grow_root() {
+	local B=${DEV##*/} SIZE ADD
+	SIZE=$(cat "/sys/block/$B/$(part 2)/size" 2>/dev/null) && [[ "$SIZE" =~ ^[0-9]+$ ]] || return 1
+	ADD=$(( ($1 + 1048575) / 1048576 * 2048 ))
+	same_stick || return 1
+	say "growing the stick's system by $(( ADD / 2048 )) MiB for the owner's things"
+	echo ",$(( SIZE + ADD ))" | sfdisk -N 2 --no-reread --force -q "$DEV" >/dev/null 2>&1 || { say "sfdisk couldn't grow the stick's system"; return 1; }
 	blockdev --rereadpt "$DEV" 2>/dev/null || partx -u "$DEV" 2>/dev/null
 	udevadm settle 2>/dev/null
-	P1=${DEV}1; P2=${DEV}2
+	e2fsck -f -y "/dev/$(part 2)" >/dev/null 2>&1; (( $? < 4 )) || { say "e2fsck failed on the stick's system"; return 1; }
+	resize2fs "/dev/$(part 2)" >/dev/null 2>&1 || { say "resize2fs couldn't grow the stick's system"; return 1; }
+}
+
+# What's in folder $1, as md5sum lines, for reading back from the stick ($2 the list).
+sums() { ( cd "$1" && find . -type f -exec md5sum {} + ) > "$2"; }
+
+# The files in folder $2 of the stick's partition mounted at $1 read back, against the list $3
+# taken (sums) as they were written: unmounted and mounted again first ($4 the device, $5 vfat
+# or ext4), so they're read from the stick itself, not the memory's copy of what was written.
+# Leaves it unmounted.
+read_back() {
+	local OK=0
+	umount "$1" || return 1
+	same_stick || return 1
+	mount -t "$5" -o ro "$4" "$1" || return 1
+	( cd "$1/$2" && md5sum -c --quiet "$3" >/dev/null 2>&1 ) || OK=1
+	umount "$1"
+	return $OK
+}
+
+# The stick made a flash stick, with this unit's settings, and the owner's things on its system,
+# all read back. Returns 2 when it's the stick that failed (to be tried again, then rejected),
+# 1 for anything else.
+prepare_stick() {
+	local P1 P2 F R BK ROOM N FW U KEEP
+	state copying
+	same_stick || { say "the stick's been taken out"; return 2; }
+	blockdev --rereadpt "$DEV" 2>/dev/null || partx -u "$DEV" 2>/dev/null
+	udevadm settle 2>/dev/null
+	P1=/dev/$(part 1); P2=/dev/$(part 2)
 	for _ in 1 2 3 4 5 6 7 8 9 10; do [ -b "$P1" ] && [ -b "$P2" ] && break; sleep 0.5; done
-	[ -b "$P1" ] && [ -b "$P2" ] || { say "the stick's partitions didn't appear"; return 1; }
+	[ -b "$P1" ] && [ -b "$P2" ] || { say "the stick's partitions didn't appear"; return 2; }
 	# anything that mounted them as they appeared (they're masked, but a mount may have been on its way)
 	awk -v d="$DEV" 'index($1, d) == 1 { print $2 }' /proc/mounts | while read -r M; do umount "$M" 2>/dev/null; done
 	mkdir -p "$W/boot" "$W/root"
-	same_stick || { say "the stick's been taken out"; return 1; }
-	mount -t vfat -o rw "$P1" "$W/boot" || { say "the stick's OF-BOOT wouldn't mount"; return 1; }
-	mkdir -p "$W/boot/settings"
-	for F in /boot/settings/*; do
-		[ -f "$F" ] || continue
-		[ "${F##*/}" = flash.txt ] && continue
-		# (one that can't be read is left out: the rest still count)
-		cp "$F" "$W/boot/settings/${F##*/}.new" && sync && mv -f "$W/boot/settings/${F##*/}.new" "$W/boot/settings/${F##*/}" || { say "couldn't copy ${F##*/}: left out"; rm -f "$W/boot/settings/${F##*/}.new"; }
-	done
-	# The damaged internal memory backed up first, if the stick has room (OpenFrame Flash stops
-	# without installing anything if it hasn't): beside the system, its size and some
-	BK=no
-	(( $(blockdev --getsize64 "$DEV") >= RAWSIZE + $(blockdev --getsize64 "/dev/$(root_disk)") + 128 * 1048576 )) && BK=yes
-	FW=yes
-	if fw_keep; then FW=keep; say "the firmware stays as it is (original, not chosen, or not one we know)"; fi
-	set_key "$W/boot/settings/flash.txt" flash=yes && set_key "$W/boot/settings/flash.txt" "backup=$BK" &&
-		set_key "$W/boot/settings/flash.txt" "firmware=$FW" || return 1
-	sync; umount "$W/boot" || return 1
-	same_stick || { say "the stick's been taken out"; return 1; }
-	mount -t ext4 -o rw,noatime "$P2" "$W/root" || { say "the stick's system wouldn't mount"; return 1; }
-	# An image whose OpenFrame Flash came before it could put the owner's things back gets ours
-	# (newer, then), which can
+
+	# The system first: the owner's things on it, grown to hold them if it must
+	same_stick || { say "the stick's been taken out"; return 2; }
+	mount -t ext4 -o rw,noatime "$P2" "$W/root" || { say "the stick's system wouldn't mount"; return 2; }
+	N=$(owner_kib)
+	ROOM=$(( $(df -k --output=avail "$W/root" | tail -1) - 65536 ))
+	if (( N > ROOM )); then
+		umount "$W/root" || return 2
+		grow_root $(( (N - ROOM) * 1024 + 128 * 1048576 )) || return 2
+		mount -t ext4 -o rw,noatime "$P2" "$W/root" || { say "the stick's system wouldn't mount after growing"; return 2; }
+	fi
+	# An image whose OpenFrame Flash is older than ours gets ours, which can put the owner's things
+	# back (making room for them), and leave the firmware as it is
 	F="$W/root/usr/lib/openframe/flash/flash"
-	if [ -f "$F" ] && { ! grep -q '^restore_to_mmc()' "$F" || ! grep -q '^fw_keep()' "$F"; }; then
-		say "the image's OpenFrame Flash can't put the owner's things back, or leave the firmware as it is: ours goes on the stick"
+	if [ -f "$F" ] && [ "$(flash_version "$F")" != "$(flash_version /usr/lib/openframe/flash/flash)" ] &&
+		[ "$(printf '%s\n' "$(flash_version "$F")" "$(flash_version /usr/lib/openframe/flash/flash)" | sort -V | tail -1)" = "$(flash_version /usr/lib/openframe/flash/flash)" ]; then
+		say "the image's OpenFrame Flash ($(flash_version "$F")) is older than ours ($(flash_version /usr/lib/openframe/flash/flash)): ours goes on the stick"
 		# (ours is read from the damaged memory: only if bash can read it all)
 		bash -n /usr/lib/openframe/flash/flash && cp /usr/lib/openframe/flash/flash "$F.new" && mv -f "$F.new" "$F" || { say "couldn't put our OpenFrame Flash on the stick"; return 1; }
 	fi
 	R="$W/root/$FLASHSTATE/restore/$CID"
 	rm -rf "$R"; mkdir -p "$R"
-	# What fits in the room on the stick's system (the same as on the new one, before it grows):
-	# the photos and the interface's files first, the apps' data and services if there's room. An
-	# app's cache can be rebuilt, and may be big (Lyrion's), so it never goes.
-	LIST=()
-	ROOM=$(( $(df -k --output=avail "$W/root" | tail -1) - 65536 ))
-	for F in media/internal var/lib/sprite var/lib/sprite-services var/lib/private/sprite-apps; do
-		[ -e "/$F" ] || continue
-		N=$(du -sk --exclude='var/lib/private/sprite-apps/*/cache' --exclude='*/cache' "/$F" 2>/dev/null | cut -f1)
-		[[ "$N" =~ ^[0-9]+$ ]] || N=0
-		if (( N > ROOM )); then say "no room on the stick for /$F ($N KiB): left out"; continue; fi
-		ROOM=$(( ROOM - N )); LIST+=("$F")
-	done
-	# (tar exits 1 when a file changed as it was read: what it has is still kept)
-	if (( ${#LIST[@]} )); then
-		tar -C / -cf "$R/restore.tar.new" --ignore-failed-read --warning=no-file-changed \
-			--exclude='var/lib/private/sprite-apps/*/cache' "${LIST[@]}"
-		(( $? <= 1 )) || { say "couldn't copy the owner's files"; return 1; }
+	# All of it: what can't be read from the damaged memory is left out, and counted (tar exits 1
+	# when a file changed as it was read: what it has is still kept). An app's cache can be
+	# rebuilt, and may be big (Lyrion's), so it never goes.
+	KEEP=()
+	for F in "${OWNER[@]}"; do [ -e "/$F" ] && KEEP+=("$F"); done
+	U=0
+	if (( ${#KEEP[@]} )); then
+		tar -C / -cf "$R/restore.tar" --ignore-failed-read --warning=no-file-changed \
+			--no-wildcards-match-slash --exclude='var/lib/private/sprite-apps/*/cache' "${KEEP[@]}" 2> "$W/tar.err"
+		(( $? <= 1 )) || { say "couldn't write the owner's files to the stick: $(tail -1 "$W/tar.err")"; return 2; }
+		U=$(grep -c -e 'Cannot open' -e 'Read error' -e 'Cannot stat' -e 'Cannot read' "$W/tar.err")
+		(( U )) && say "$U of the owner's files couldn't be read from the internal memory: left out"
 	fi
-	[ -e "$R/restore.tar.new" ] && mv -f "$R/restore.tar.new" "$R/restore.tar"
 	dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' 'ofapp-*' 2>/dev/null | awk '$1 ~ /^.i/ { print $2 }' > "$R/apps.list"
 	# The owner's way in over SSH, which only the system keeps (ssh.txt's password is emptied once
 	# it's set): "of"'s password as the system keeps it (hashed), its keys, and this unit's own host
@@ -355,32 +423,47 @@ prepare_stick() {
 		say "couldn't copy the SSH login: left out"
 		rm -rf "$R/login"
 	fi
-	{ echo "from=$(cat /etc/hostname 2>/dev/null)"; echo "made=$(date '+%F %T')"; echo "image=${URL##*/}"; } > "$R/info.txt"
+	{ echo "from=$(cat /etc/hostname 2>/dev/null)"; echo "made=$(date '+%F %T')"; echo "image=${URL##*/}"; echo "unreadable=$U"; } > "$R/info.txt"
 	sync
-	umount "$W/root" || return 1
+	sums "$R" "$W/root.md5" || return 1
+	read_back "$W/root" "$FLASHSTATE/restore/$CID" "$W/root.md5" "$P2" ext4 || { say "the owner's things didn't read back from the stick as they were written"; return 2; }
+
+	# Then OF-BOOT: this unit's settings, and flash.txt
+	same_stick || { say "the stick's been taken out"; return 2; }
+	mount -t vfat -o rw "$P1" "$W/boot" || { say "the stick's OF-BOOT wouldn't mount"; return 2; }
+	mkdir -p "$W/boot/settings"
+	for F in /boot/settings/*; do
+		[ -f "$F" ] || continue
+		[ "${F##*/}" = flash.txt ] && continue
+		# (one that can't be read is left out: the rest still count)
+		cp "$F" "$W/boot/settings/${F##*/}.new" && sync && mv -f "$W/boot/settings/${F##*/}.new" "$W/boot/settings/${F##*/}" || { say "couldn't copy ${F##*/}: left out"; rm -f "$W/boot/settings/${F##*/}.new"; }
+	done
+	# The damaged internal memory backed up first, if the stick has room after the system
+	# (OpenFrame Flash stops without installing anything if it hasn't): beside it, its size and some
+	BK=no
+	N=$(( ( $(cat "/sys/block/${DEV##*/}/$(part 2)/start") + $(cat "/sys/block/${DEV##*/}/$(part 2)/size") ) * 512 ))
+	(( $(blockdev --getsize64 "$DEV") >= N + $(blockdev --getsize64 "/dev/$(root_disk)") + 128 * 1048576 )) && BK=yes
+	FW=yes
+	if fw_keep; then FW=keep; say "the firmware stays as it is (original, not chosen, or not one we know)"; fi
+	set_key "$W/boot/settings/flash.txt" flash=yes && set_key "$W/boot/settings/flash.txt" "backup=$BK" &&
+		set_key "$W/boot/settings/flash.txt" "firmware=$FW" || return 2
+	sync
+	sums "$W/boot/settings" "$W/boot.md5" || return 1
+	read_back "$W/boot" settings "$W/boot.md5" "$P1" vfat || { say "the settings didn't read back from the stick as they were written"; return 2; }
 	sync
 }
 
-run() {
-	local S D ID SP TOKEN LAST="" G
-	trap on_stop TERM INT
-	trap on_exit EXIT
-	mkdir -p "$RUNDIR"
-	# What's plugged in as the owner first asks (kept till the OpenFrame restarts, so asking again,
-	# after a stick's been written and failed, say, still knows which drives were there before)
-	if [ ! -e "$BASELINE" ]; then
-		usb_disks | cut -d' ' -f2 > "$BASELINE.new" && mv -f "$BASELINE.new" "$BASELINE" || { say "couldn't note the drives plugged in"; state failed why=stick; exit 1; }
-	fi
-	# Only on this unit's own internal memory (its CID tells OpenFrame Flash which unit's things
-	# to put back), found before anything's erased
-	CID=$(cat "/sys/block/$(root_disk)/device/cid" 2>/dev/null)
-	[ -n "$CID" ] || { say "the system isn't on an internal memory with a CID"; state failed why=copy; exit 1; }
+# Waits for the owner's go-ahead for a stick put in since they first asked (and not rejected):
+# sets DEV and SYS. A rejected stick still in is said till it's out ($1, its name).
+pick_stick() {
+	local S D ID SP TOKEN LAST="" G REJ=${1:-}
+	DEV=""; SYS=""
 	rm -f "$GO"
-	state waiting
+	if [ -n "$REJ" ]; then state rejected "name=$REJ" "min=$MINGB"; else state waiting "min=$MINGB"; fi
 	while :; do
 		S=$(find_stick)
 		case "$S" in
-			small\ *) rm -f "$GO"; LAST=""; state small "stick=${S#small }" ;;
+			small\ *) rm -f "$GO"; LAST=""; REJ=""; state small "stick=${S#small }" "min=$MINGB" ;;
 			sd*)
 				read -r D ID SP <<< "$S"
 				TOKEN=$(printf '%s %s' "$ID" "$SP" | md5sum | cut -c1-12)
@@ -389,26 +472,111 @@ run() {
 					G=$(cat "$GO" 2>/dev/null)
 					if [ "$G" = "$TOKEN" ]; then DEV=/dev/$D; SYS=$SP; break; fi
 					[ -n "$G" ] && rm -f "$GO"   # (a go-ahead for another stick)
-					state found "stick=$(( ${ID##*:} / 1000000 ))" "name=$(disk_name "$D")" "token=$TOKEN"
+					REJ=""
+					state found "stick=$(( ${ID##*:} / 1000000 ))" "name=$(disk_name "$D")" "token=$TOKEN" "min=$MINGB"
 				fi
 				LAST=$TOKEN ;;
-			*) rm -f "$GO"; LAST=""; state waiting ;;
+			*)
+				rm -f "$GO"; LAST=""
+				# (the rejected stick said till it's taken out: then a new one's asked for)
+				if [ -n "$REJ" ] && usb_disks | cut -d' ' -f2 | grep -qxF -f "$REJECTED" 2>/dev/null; then
+					state rejected "name=$REJ" "min=$MINGB"
+				else
+					REJ=""; state waiting "min=$MINGB"
+				fi ;;
 		esac
 		sleep 1
 	done
 	rm -f "$GO"
-	same_stick || fail stick "the stick's been taken out"
-	say "the stick: $DEV ($(( $(blockdev --getsize64 "$DEV" 2>/dev/null || echo 0) / 1000000 )) MB), $SYS"
-	# Nothing else is to mount it while it's written, nor after, till we restart
-	systemctl stop --quiet "of-music-usb@${DEV##*/}"{1,2,3,4,5,6,7,8,9}.service 2>/dev/null
-	systemctl mask --runtime --quiet "of-music-usb@${DEV##*/}"{,1,2,3,4,5,6,7,8,9}.service 2>/dev/null
-	awk -v d="$DEV" 'index($1, d) == 1 { print $2 }' /proc/mounts | while read -r M; do umount "$M" 2>/dev/null || umount -l "$M"; done
-	state downloading percent=0
-	latest || fail network "couldn't find the latest system to download"
-	say "downloading $URL"
-	download; case $? in 0) ;; 2) fail stick "couldn't write to the stick" ;; *) fail network "couldn't download the system" ;; esac
-	check_stick || fail stick "the stick didn't read back as it was written"
-	prepare_stick || fail copy "couldn't get the stick ready"
+}
+
+# Waits for the network, while the system can't be fetched: it's looked for again every 15 s, or
+# at once when the owner taps Try again (sprite-helper's recover-retry). False if the stick's
+# taken out meanwhile.
+wait_network() {
+	local N
+	say "the system can't be fetched: waiting for the network"
+	rm -f "$RETRY"
+	while :; do
+		state offline "min=$MINGB"
+		for ((N = 0; N < 15; N++)); do
+			[ -e "$RETRY" ] && { rm -f "$RETRY"; break; }
+			same_stick || return 1
+			sleep 1
+		done
+		same_stick || return 1
+		latest && { say "the network's back"; return 0; }
+	done
+}
+
+# One stick, from the download on: 0 ready, 1 taken out (wait for another), 2 the stick failed,
+# twice (reject it).
+use_stick() {
+	local TRY=0 RC
+	while :; do
+		same_stick || return 1
+		state downloading percent=0 "min=$MINGB"
+		if ! latest; then wait_network || return 1; continue; fi
+		say "downloading $URL"
+		download; RC=$?
+		same_stick || return 1
+		case $RC in
+			0) ;;
+			2) TRY=$((TRY + 1)); say "couldn't write to the stick (try $TRY)"; (( TRY >= 2 )) && return 2; continue ;;
+			*) wait_network || return 1; continue ;;
+		esac
+		if ! check_stick; then
+			same_stick || return 1
+			TRY=$((TRY + 1)); say "the stick didn't read back as it was written (try $TRY)"; (( TRY >= 2 )) && return 2; continue
+		fi
+		prepare_stick; RC=$?
+		case $RC in
+			0) return 0 ;;
+			2) same_stick || return 1
+			   TRY=$((TRY + 1)); say "the stick couldn't be made ready (try $TRY)"; (( TRY >= 2 )) && return 2; continue ;;
+			*) fail copy "couldn't get the stick ready" ;;
+		esac
+	done
+}
+
+run() {
+	local ID NAME
+	trap on_stop TERM INT
+	trap on_exit EXIT
+	mkdir -p "$RUNDIR"
+	echo $$ > "$RUNDIR/pid"   # (Sprite's dialog knows by it that we're still going)
+	# What's plugged in as the owner first asks (kept till the OpenFrame restarts, so asking again,
+	# after a stick's been written and failed, say, still knows which drives were there before)
+	if [ ! -e "$BASELINE" ]; then
+		usb_disks | cut -d' ' -f2 > "$BASELINE.new" && mv -f "$BASELINE.new" "$BASELINE" || { say "couldn't note the drives plugged in"; state failed why=stick; exit 1; }
+	fi
+	# Only on this unit's own internal memory (its CID tells OpenFrame Flash which unit's things
+	# to put back), found before anything's erased
+	CID=$(root_cid)
+	[ -n "$CID" ] || { say "the system isn't on an internal memory with a CID"; state failed why=copy; exit 1; }
+	# The smallest stick that holds the system and all of the owner's things
+	min_size "$(owner_kib)"
+	say "a stick of $MINGB GB or more will do"
+	NAME=""
+	while :; do
+		pick_stick "$NAME"; NAME=""
+		say "the stick: $DEV ($(( $(blockdev --getsize64 "$DEV" 2>/dev/null || echo 0) / 1000000 )) MB), $SYS"
+		# Nothing else is to mount it while it's written, nor after, till we restart
+		systemctl stop --quiet "of-music-usb@${DEV##*/}"{1,2,3,4,5,6,7,8,9}.service 2>/dev/null
+		systemctl mask --runtime --quiet "of-music-usb@${DEV##*/}"{,1,2,3,4,5,6,7,8,9}.service 2>/dev/null
+		awk -v d="$DEV" 'index($1, d) == 1 { print $2 }' /proc/mounts | while read -r M; do umount "$M" 2>/dev/null || umount -l "$M"; done
+		use_stick
+		case $? in
+			0) break ;;
+			1) say "the stick's been taken out: waiting for one again"; tidy ;;
+			2) # never this stick again: another's asked for
+			   ID=$(usb_disks | awk -v d="${DEV##*/}" '$1 == d { print $2 }')
+			   [ -n "$ID" ] && echo "$ID" >> "$REJECTED"
+			   NAME=$(disk_name "${DEV##*/}"); NAME=${NAME:-USB stick}
+			   say "rejected the stick ($NAME): it didn't keep what was written to it"
+			   tidy ;;
+		esac
+	done
 	say "ready: restarting from the stick"
 	RESTARTING=1
 	state restarting
@@ -420,6 +588,7 @@ run() {
 }
 
 case "${1:-}" in
+	lib) return 0 2>/dev/null ;;   # (the tests: sourced for the functions)
 	run) run ;;
 	status) cat "$STATE" 2>/dev/null || echo "state=none" ;;
 	*) echo "usage: recover run|status" >&2; exit 2 ;;
