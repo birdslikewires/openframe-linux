@@ -228,9 +228,18 @@ v.GUARD = v.Lookup([d], [], 0)
 print("folder", v.GUARD.blocked("/usr/bin/bc"), v.GUARD.blocked("/bin/bc"), v.GUARD.blocked("/usr/lib"))
 v.GUARD = v.Lookup([], [0], real_lstat("/").st_ino + 10**9)   # every inode's group unknown
 print("group", v.GUARD.blocked("/usr/bin/bc"))
+# a folder the system needs that can't be read: every damaged inode counts as needed
+open("/root/photo2.jpg", "w").close()
+mine = real_lstat("/root/photo2.jpg").st_ino
+v.GUARD = v.Lookup([mine], [], 0)
+print("clear", sorted(v.critical_inodes([mine])) == [])
+v.GUARD = v.Lookup([mine], [], 0)
+v.GUARD.lists["/usr/bin"] = False
+print("unreadable", sorted(v.critical_inodes([mine])) == [mine])
 EOF
 if grep -qx "file \[('/usr/bin/bc', 'unreadable')\] touched \[\]" "$T/guard.out"; then ok "a damaged inode: counted unreadable, never looked up"; else bad "a damaged inode: counted unreadable, never looked up" "$(cat "$T/guard.out")"; fi
 if grep -qx "folder True True False" "$T/guard.out"; then ok "  a damaged folder: everything through it (links too), nothing else"; else bad "  a damaged folder: everything through it (links too), nothing else" "$(cat "$T/guard.out")"; fi
+if grep -qx "clear True" "$T/guard.out" && grep -qx "unreadable True" "$T/guard.out"; then ok "  a folder the system needs that can't be read: every damaged inode counts as needed"; else bad "  a folder the system needs that can't be read: every damaged inode counts as needed" "$(cat "$T/guard.out")"; fi
 if grep -qx "group True" "$T/guard.out"; then ok "  a group that couldn't be looked at: its inodes too"; else bad "  a group that couldn't be looked at: its inodes too" "$(cat "$T/guard.out")"; fi
 
 # The results can't be kept on the root: in /run instead, said so

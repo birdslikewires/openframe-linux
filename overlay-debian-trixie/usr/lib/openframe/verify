@@ -116,13 +116,14 @@ def log(msg):
 class Lookup:
     """Paths followed through their folders' listings, never loading an inode the metadata check
     found damaged (or one in a group it couldn't look at): see the notes at the top."""
-    OK, BLOCKED, MISSING, OTHER = range(4)
+    OK, BLOCKED, MISSING, OTHER, UNREADABLE = range(5)
 
     def __init__(self, inodes, groups, ipg):
         self.bad = set(inodes)
         self.groups = set(groups)
         self.ipg = ipg
         self.lists = {}
+        self.unreadable = False   # (walk met a folder it couldn't read)
         self.dev = os.lstat("/").st_dev   # (the root's own inode is always in memory)
 
     def risky(self, ino):
@@ -130,7 +131,7 @@ class Lookup:
 
     def listing(self, d):
         """name -> (inode number, a link?) for folder d (already followed safely): None if it's on
-        another filesystem, empty if it can't be read."""
+        another filesystem, False if it can't be read (damaged: nothing in it can be told apart)."""
         if d not in self.lists:
             try:
                 if os.stat(d).st_dev != self.dev:
@@ -138,12 +139,15 @@ class Lookup:
                 else:
                     with os.scandir(d) as it:
                         self.lists[d] = {e.name: (e.inode(), e.is_symlink()) for e in it}
-            except OSError:
+            except FileNotFoundError:
                 self.lists[d] = {}
+            except OSError:
+                self.lists[d] = False
         return self.lists[d]
 
     def resolve(self, path, follow=True, depth=0):
-        """(OK, inode, the path without links) | (BLOCKED, inode) | (MISSING,) | (OTHER,)"""
+        """(OK, inode, the path without links) | (BLOCKED, inode) | (MISSING,) | (OTHER,) |
+        (UNREADABLE,): a folder on the way that can't be read"""
         if depth > 40:
             return (self.OTHER,)
         parts = [p for p in os.path.normpath(path).split("/") if p]
@@ -154,6 +158,8 @@ class Lookup:
             lst = self.listing(cur)
             if lst is None:
                 return (self.OTHER,)
+            if lst is False:
+                return (self.UNREADABLE,)
             ent = lst.get(name)
             if ent is None:
                 return (self.MISSING,)
@@ -173,7 +179,7 @@ class Lookup:
         return (self.OK, ino, cur)
 
     def blocked(self, path, follow=True):
-        return self.resolve(path, follow)[0] == self.BLOCKED
+        return self.resolve(path, follow)[0] in (self.BLOCKED, self.UNREADABLE)
 
     def walk(self, top):
         """Every path under folder top, as os.walk would find them, without going into a damaged
@@ -185,6 +191,9 @@ class Lookup:
         while todo:
             shown, real = todo.pop()
             lst = self.listing(real)
+            if lst is False:
+                self.unreadable = True
+                continue
             for name, (ino, link) in sorted((lst or {}).items()):
                 yield os.path.join(shown, name)
                 if link or self.risky(ino):
@@ -700,6 +709,9 @@ def critical_inodes(inodes):
                 paths.add(os.path.join(INFO, rec + ext))
             try:
                 listf = os.path.join(INFO, rec + ".list")
+                if look.resolve(listf)[0] == Lookup.UNREADABLE:
+                    log("couldn't follow %s: every damaged inode counts" % listf)
+                    return want
                 if look.blocked(listf):
                     continue
                 with open(listf, errors="surrogateescape") as f:
@@ -713,8 +725,16 @@ def critical_inodes(inodes):
     paths.add("/")
     for p in paths:
         r = look.resolve(p, follow=False)
+        if r[0] == Lookup.UNREADABLE:
+            # a folder on the way to it can't be read: which inode it is can't be told, so (to be
+            # safe) every damaged inode counts as one the system needs
+            log("couldn't follow %s (a folder on the way can't be read): every damaged inode counts" % p)
+            return want
         if r[0] in (Lookup.OK, Lookup.BLOCKED) and r[1] in want:
             hit.add(r[1])
+    if look.unreadable:
+        log("a folder the system needs couldn't be read: every damaged inode counts")
+        return want
     return hit
 
 
