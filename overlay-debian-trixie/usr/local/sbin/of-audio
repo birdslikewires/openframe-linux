@@ -43,13 +43,19 @@
 ##  instead; one app at a time. If the DAC chosen isn't plugged in, the OpenFrame's own is
 ##  used, until it is.
 ##
-##  An alarm plays on the OpenFrame's own card only (its speaker, or the headphone socket),
-##  never a DAC, through the alert device: the mixer with everything else when the OpenFrame's
-##  own is the output, a mixer of its own on that card when a DAC is. Mixed, everything else
+##  An alarm plays on the OpenFrame's own card (its speaker, or the headphone socket), and a
+##  DAC only if it's set to have them (below), through the alert device: the mixer with
+##  everything else when the OpenFrame's own is the output, the very same mixer as that card's
+##  own (its rate and key) when a DAC is. The alarm's devices are in a file of their own,
+##  /etc/alsa/conf.d/60-openframe-alert.conf (ALSA reads conf.d too), so asound.conf is only ever what everything else
+##  plays through: Radio reads it for the mixer's rate, and services restart their player as it
+##  changes, neither of which an alarm's setting should touch. Mixed, everything else
 ##  goes through a software volume control, Playback, on the output's card, which is at full
 ##  (passing the sound through exactly as it is) except while an alarm rings, when Sprite turns
 ##  it right down, so what's playing carries on unheard and comes back after. Direct, Sprite
-##  mutes the DAC by its own control instead (none: what plays is stopped).
+##  mutes the DAC by its own control instead (none: what plays is stopped). While one rings
+##  (Sprite's alarm-next says so), an apply leaves Playback and a direct DAC's volume as they
+##  are, so a DAC plugged in then doesn't bring the music back under the alarm.
 ##  An OpenFrame with no speaker of its own (or an owner who wants them on the hi-fi too) can
 ##  have alarms ring through a DAC as well: alarms= in audio.txt lists the DACs, and for the
 ##  output's, alert_dac plays to it, mixed past Playback (its volume the DAC's), or direct to it
@@ -72,10 +78,13 @@ export LC_ALL=C
 SETTINGS="${OF_AUDIO_SETTINGS:-/boot/settings/audio.txt}"
 TEMPLATE="/usr/lib/openframe/settings/audio.txt"
 ASOUND="${OF_AUDIO_ASOUND:-/etc/asound.conf}"
+ALERT="${OF_AUDIO_ALERT:-/etc/alsa/conf.d/60-openframe-alert.conf}"
+ALARM_NEXT="${OF_AUDIO_ALARM_NEXT:-/var/lib/sprite/alarm-next}"
 PROC="${OF_AUDIO_PROC:-/proc/asound}"
 PROCFS="${OF_AUDIO_PROCFS:-/proc}"
 STATE="${OF_AUDIO_STATE:-/var/lib/of-audio}"
 MARK="# Written by of-audio from OF-BOOT/settings/audio.txt: it's replaced when that changes."
+ALERT_MARK="# Written by of-audio: an alarm's sound (see of-audio, and alarms= in OF-BOOT/settings/audio.txt)."
 # what images before of-audio had, taken over as of-audio's own
 OLDSUM="8b09e8fd461f78139bce33e80e9f74d4"
 # openframe-resampler's converter: used where it's installed, else ALSA's own (linear)
@@ -247,10 +256,30 @@ dac_way() {
 		END { rate = has(want) ? want : has(44100) ? 44100 : has(48000) ? 48000 : first; print bestfmt, rate }' "$f")
 }
 
+# Whether an alarm's ringing now (Sprite's alarm-next: ringing=<till when>)
+ringing() {
+	local until
+	until=$(sed -n 's/^ringing=\([0-9]*\)$/\1/p' "$ALARM_NEXT" 2>/dev/null)
+	[ -n "$until" ] && [ "$until" -gt "$(date +%s)" ]
+}
+
+# The alarm's devices' file, written as $1 (none: taken away), if it's of-audio's
+alert_write() {
+	if [ -z "$1" ]; then
+		[ -e "$ALERT" ] && head -1 "$ALERT" | grep -qxF "$ALERT_MARK" && rm -f "$ALERT"
+		return 0
+	fi
+	[ "$1" = "$(cat "$ALERT" 2>/dev/null)" ] && return 0
+	mkdir -p "$(dirname "$ALERT")" &&
+		printf '%s\n' "$1" > "$ALERT.new" && chmod 644 "$ALERT.new" && mv -f "$ALERT.new" "$ALERT" ||
+		{ log "couldn't write $ALERT"; return 1; }
+	log "alarms: on the OpenFrame's own$([ "$ALARMS" = yes ] && echo ", and through $C_NAME too")"
+}
+
 apply() {
-	managed || { log "$ASOUND is someone's own: left as it is"; return 0; }
-	choose || { log "no sound cards"; return 0; }
-	local mixer key conf conv="" periods="" rate to=mixer was
+	managed || { alert_write ""; log "$ASOUND is someone's own: left as it is"; return 0; }
+	choose || { alert_write ""; log "no sound cards"; return 0; }
+	local mixer key conf conv="" periods="" rate to=mixer was alert="" brate bperiods
 	DAC_FMT="" DAC_RATE=""
 	[ "$C_KIND" = usb ] && dac_way "$C_N"
 	# plug's converter, for audio at a rate the card (or mixer) isn't at
@@ -320,28 +349,31 @@ pcm.!default {
 	slave.pcm \"playback\"
 }"
 	fi
-	# An alarm's sound: the OpenFrame's own card, never a DAC. With everything else in the mixer when that's the output; otherwise a mixer of its own there (its key as that card's mixer's, at 44.1 kHz).
+	# An alarm's sound, in a file of its own: the OpenFrame's own card. With everything else in the mixer when that's the output; otherwise that card's own mixer as it would be (the same rate, periods and key: the same mixer, so never two at odds on one card).
 	if [ -n "$B_ID" ] && [ "$B_ID" = "$C_ID" ]; then
-		conf="$conf
+		alert="
 # An alarm's sound: in the mixer, past Playback.
 pcm.alert {
 	type plug$conv
 	slave.pcm \"mixer\"
 }"
 	elif [ -n "$B_ID" ]; then
-		conf="$conf
-# An alarm's sound: the OpenFrame's own card (its speaker, or the headphone socket), never the DAC.
+		brate=$(mixer_rate)
+		case $brate in
+			44100) bperiods=$'\n\t\tperiod_size 4410\n\t\tbuffer_size 17640' ;;
+			48000) bperiods=$'\n\t\tperiod_size 4800\n\t\tbuffer_size 19200' ;;
+		esac
+		alert="
+# An alarm's sound: the OpenFrame's own card (its speaker, or the headphone socket), in its own mixer.
 pcm.alert_mixer {
 	type dmix
-	ipc_key $(( (3141 + B_N) * 100000 + 44100 / 5 ))
+	ipc_key $(( (3141 + B_N) * 100000 + brate / 5 ))
 	ipc_key_add_uid false
 	ipc_perm 0666
 	slave {
 		pcm \"hw:CARD=$B_ID\"
 		channels 2
-		rate 44100
-		period_size 4410
-		buffer_size 17640
+		rate $brate$bperiods
 	}
 	bindings {
 		0 0
@@ -355,7 +387,7 @@ pcm.alert {
 	fi
 	# An alarm's sound through the DAC too (alarms=): mixed, past Playback, at the DAC's volume; direct, to the DAC itself, once what plays has let it go
 	if [ "$ALARMS" = yes ]; then
-		conf="$conf
+		alert="$alert
 # An alarm's sound through the DAC as well (alarms= in audio.txt).
 pcm.alert_dac {
 	type plug$conv
@@ -369,15 +401,11 @@ ctl.!default {
 	type hw
 	card \"$C_ID\"
 }"
+	alert_write "$([ -n "$alert" ] && printf '%s%s' "$ALERT_MARK" "$alert")" || return 1
 	was=$(cat "$ASOUND" 2>/dev/null)
 	if [ "$conf" != "$was" ]; then
 		printf '%s\n' "$conf" > "$ASOUND.new" && chmod 644 "$ASOUND.new" && mv -f "$ASOUND.new" "$ASOUND" ||
 			{ log "couldn't write $ASOUND"; return 1; }
-	fi
-	# Only where alarms go changed: nothing that plays goes another way, so nothing's done for it
-	if [ "$conf" != "$was" ] && [ "$(conf_main <<< "$conf")" = "$(conf_main <<< "$was")" ]; then
-		log "alarms: $([ "$ALARMS" = yes ] && echo "through $C_NAME too" || echo "on the OpenFrame's own")"
-	elif [ "$conf" != "$was" ]; then
 		log "sound: $C_NAME ($C_ID)$([ "$DIRECT" = yes ] && echo ", direct")"
 		# A DAC switched over now, if it must be (a relay clicking over, say): a tenth of a
 		# second of silence the new way, as CD audio is (16-bit, 44.1 kHz, the commonest), so
@@ -389,6 +417,8 @@ ctl.!default {
 		# would have aplay wait till it stopped, and an update with it (-N: busy is just skipped)
 		[ "$C_KIND" = usb ] && head -c $(( ${DAC_RATE:-44100} * 4 / 10 )) /dev/zero |
 			timeout 5 aplay -N -q -D default -t raw -f S16_LE -c 2 -r "${DAC_RATE:-44100}" >/dev/null 2>&1
+		# Playback made before anything's started again, so no two make it at once
+		[ "$DIRECT" = no ] && playback_ready "$C_ID"
 		restart_playing
 	fi
 	[ "$DIRECT" = no ] && [ -z "$mixer" ] && softvol_ready "$C_ID"
@@ -397,7 +427,8 @@ ctl.!default {
 	# time, not only as the switch is turned (a replug, a power cut or audio.txt edited by
 	# hand had ALSA put back a level it stored before, quiet with no slider to raise it).
 	# Its controls only; the stream is untouched.
-	if [ "$DIRECT" = yes ] && [ "$C_KIND" = usb ] && [ -n "$(mixer_of "$C_ID")" ]; then
+	# (Not while an alarm rings: Sprite's turned it right down for it, and puts it back after.)
+	if [ "$DIRECT" = yes ] && [ "$C_KIND" = usb ] && [ -n "$(mixer_of "$C_ID")" ] && ! ringing; then
 		volume "$C_ID" full
 		store_levels
 	fi
@@ -416,16 +447,12 @@ softvol_ready() {
 	return 0
 }
 
-# asound.conf (on stdin) without what's for alarms: the way everything else goes
-conf_main() {
-	awk '/^# An alarm/ { next } /^pcm\.alert(_mixer|_dac)? \{/ { skip = 1 } !skip { print } skip && /^}/ { skip = 0 }'
-}
-
 # Playback, on card $1: made at once, as softvol_ready's is (else Sprite couldn't turn it down for an alarm till something had played), and at full, every time (an alarm's left it down, its Sprite stopped as it rang, and ALSA kept that).
 playback_ready() {
 	amixer -c "$1" sget Playback >/dev/null 2>&1 ||
 		head -c 8 /dev/zero | aplay -q -D default -t raw -f S16_LE -c 2 -r 48000 >/dev/null 2>&1
-	amixer -q -c "$1" sset Playback 100% 2>/dev/null || log "the Playback control didn't appear on $1"
+	amixer -c "$1" sget Playback >/dev/null 2>&1 || { log "the Playback control didn't appear on $1"; return 0; }
+	ringing || amixer -q -c "$1" sset Playback 100% 2>/dev/null # (while an alarm rings, Sprite has it down, and puts it back after)
 	return 0
 }
 
@@ -543,7 +570,7 @@ apply)
 	apply
 	;;
 hotplug)
-	managed || exit 0 # someone's own asound.conf: their choice of card, and of its volume
+	managed || { alert_write ""; exit 0; } # someone's own asound.conf: their choice of card, and of its volume (and no alarm devices of ours, which would refer to devices it may not have)
 	sleep "${OF_AUDIO_SETTLE:-1}" # (a USB card's controls follow it in)
 	mkdir -p "$STATE"
 	touch "$STATE/seen"
