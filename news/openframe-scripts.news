@@ -1,3 +1,5 @@
+26.12.59	Alarms can ring through a USB DAC as well as the OpenFrame's own speaker, when you turn that on for it.
+26.12.58	Alarms ring on the OpenFrame's own speaker or headphone socket, rather than through a USB DAC.
 26.12.51	An OpenFrame whose internal memory keeps failing now asks to be reinstalled, rather than restarting every night.
 26.12.49	If the internal memory gives an error while the OpenFrame runs, we now restart and repair it, rather than freezing until switched off and on again.
 26.12.47	The nightly check of the internal memory no longer freezes an OpenFrame whose memory has a small fault.
