@@ -1,3 +1,14 @@
+26.12.99	A USB DAC's details say how it keeps time, whichever way that is.
+26.12.97	A USB DAC's details list every PCM rate and bit depth it takes, and any native DSD.
+26.12.95	A USB DAC's details in Settings, Audio are laid out in a neat table, like About's.
+26.12.94	Alarms can ring through a USB DAC as well, for an OpenFrame without a speaker. Turn on Alarms through this DAC in Settings, Audio.
+26.12.93	Whatever's playing fades out gently as an alarm rings, and fades back in once it stops.
+26.12.92	An alarm no longer stops what's playing. It plays on, silently, and you hear it again once the alarm stops.
+26.12.91	While an alarm rings, nothing else starts playing over it.
+26.12.89	When an alarm rings, whatever was playing is no longer heard for a moment at the alarm's volume.
+26.12.88	Now Playing shows the title, artist, album and station in full, in smaller text when they're long, rather than cutting them short.
+26.12.87	The OpenFrame plays one thing at a time, whatever started last, and Squeezelite shows what Lyrion's playing in Now Playing and the status bar.
+26.12.86	Each service's settings are kept in settings/services.txt on OF-BOOT, so you can change them from a computer too.
 26.12.75	If the internal memory is damaged past mending, a message now offers to reinstall from a USB stick, keeping your photos, settings and apps.
 26.12.74	Alarms is the first tile on the home screen.
 26.12.73	Leaving an alarm you've changed without saving now asks whether to discard it.
