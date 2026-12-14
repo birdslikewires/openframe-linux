@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 
-## of-audio v26.11.7 (24th November 2026)
+## of-audio v26.12.1 (14th December 2026)
 ##  Where the OpenFrame's sound goes: its own (the speaker and headphone socket) or a USB DAC,
 ##  from OF-BOOT/settings/audio.txt, written into /etc/asound.conf as ALSA's default.
 ##    of-audio status      the sound cards there are and which is in use, key=value lines:
 ##                         card=<id> <builtin|usb> <usb id or -> <name>, a line each; then
 ##                         output=<id> (the card in use), kind=, usbid=, direct=yes|no,
 ##                         mixer=<the control that sets its volume, empty with direct=yes>,
+##                         alert=yes|no (yes: the alert device, the OpenFrame's own card),
+##                         mute=<the control that silences what plays, for an alarm: Playback
+##                         mixed, the DAC's own direct, empty if there's none>,
 ##                         mixer_rate=44100|48000 (the mixer's rate, from audio.txt),
 ##                         managed=yes|no (no: asound.conf is someone's own, left alone)
 ##    of-audio set [output=builtin|<vid:pid>] [direct=yes|no] [mixer_rate=44100|48000]
@@ -37,6 +40,14 @@
 ##  or resampled (unless the DAC can't take it), its own volume at full, set on the amplifier
 ##  instead; one app at a time. If the DAC chosen isn't plugged in, the OpenFrame's own is
 ##  used, until it is.
+##
+##  An alarm plays on the OpenFrame's own card only (its speaker, or the headphone socket),
+##  never a DAC, through the alert device: the mixer with everything else when the OpenFrame's
+##  own is the output, a mixer of its own on that card when a DAC is. Mixed, everything else
+##  goes through a software volume control, Playback, on the output's card, which is at full
+##  (passing the sound through exactly as it is) except while an alarm rings, when Sprite turns
+##  it right down, so what's playing carries on unheard and comes back after. Direct, Sprite
+##  mutes the DAC by its own control instead (none: what plays is stopped).
 ##
 ##  The mixer runs at 44.1 kHz, as most music is, or at 48 kHz with mixer_rate=48000 in
 ##  audio.txt, as most video is (for a DAC that takes it: one that doesn't, at the other).
@@ -125,7 +136,7 @@ direct_dacs() {
 
 # The card to use (sets C_N C_ID C_KIND C_USB C_NAME and DIRECT): the DAC chosen if it's in,
 # otherwise the OpenFrame's own, otherwise any card there is. DIRECT if it's a DAC that goes
-# direct.
+# direct. And the OpenFrame's own card, B_N and B_ID, for alarms (empty if there's none).
 choose() {
 	local want n id kind u name first="" builtin="" chosen=""
 	want=$(setting output)
@@ -135,7 +146,8 @@ choose() {
 		[ "$kind" = usb ] && [ "$u" = "$want" ] && [ -z "$chosen" ] && chosen="$n $id $kind $u $name"
 	done < <(cards)
 	chosen=${chosen:-${builtin:-$first}}
-	C_N="" C_ID="" C_KIND="" C_USB="" C_NAME="" DIRECT=no
+	C_N="" C_ID="" C_KIND="" C_USB="" C_NAME="" DIRECT=no B_N="" B_ID=""
+	[ -n "$builtin" ] && read -r B_N B_ID _ <<< "$builtin"
 	[ -n "$chosen" ] || return 1
 	read -r C_N C_ID C_KIND C_USB C_NAME <<< "$chosen"
 	[ "$C_KIND" = usb ] && direct_dacs | grep -qxF "$C_USB" && DIRECT=yes
@@ -268,13 +280,9 @@ pcm.mixer {
 		1 1
 	}
 }"
-		if [ -n "$mixer" ]; then
-			conf="$conf
-pcm.!default {
-	type plug$conv
-	slave.pcm \"mixer\"
-}"
-		else
+		local to=mixer
+		if [ -z "$mixer" ]; then
+			to=openframe_volume
 			conf="$conf
 pcm.openframe_volume {
 	type softvol
@@ -283,12 +291,55 @@ pcm.openframe_volume {
 		name \"OpenFrame\"
 		card \"$C_ID\"
 	}
+}"
+		fi
+		conf="$conf
+# Everything but an alarm: at full (exactly as it is), and right down while an alarm rings.
+pcm.playback {
+	type softvol
+	slave.pcm \"$to\"
+	control {
+		name \"Playback\"
+		card \"$C_ID\"
+	}
 }
 pcm.!default {
 	type plug$conv
-	slave.pcm \"openframe_volume\"
+	slave.pcm \"playback\"
 }"
-		fi
+	fi
+	# An alarm's sound: the OpenFrame's own card, never a DAC. With everything else in the mixer when that's the output; otherwise a mixer of its own there (its key as that card's mixer's, at 44.1 kHz).
+	if [ -n "$B_ID" ] && [ "$B_ID" = "$C_ID" ]; then
+		conf="$conf
+# An alarm's sound: in the mixer, past Playback.
+pcm.alert {
+	type plug$conv
+	slave.pcm \"mixer\"
+}"
+	elif [ -n "$B_ID" ]; then
+		conf="$conf
+# An alarm's sound: the OpenFrame's own card (its speaker, or the headphone socket), never the DAC.
+pcm.alert_mixer {
+	type dmix
+	ipc_key $(( (3141 + B_N) * 100000 + 44100 / 5 ))
+	ipc_key_add_uid false
+	ipc_perm 0666
+	slave {
+		pcm \"hw:CARD=$B_ID\"
+		channels 2
+		rate 44100
+		period_size 4410
+		buffer_size 17640
+	}
+	bindings {
+		0 0
+		1 1
+	}
+}
+pcm.alert {
+	type plug$conv
+	slave.pcm \"alert_mixer\"
+}"
 	fi
 	conf="$MARK
 # (An asound.conf of your own: take this line out, and of-audio leaves it alone.)
@@ -314,6 +365,7 @@ ctl.!default {
 		restart_playing
 	fi
 	[ "$DIRECT" = no ] && [ -z "$mixer" ] && softvol_ready "$C_ID"
+	[ "$DIRECT" = no ] && playback_ready "$C_ID"
 	# Direct: the DAC's own volume control at full, the amplifier setting the level, every
 	# time, not only as the switch is turned (a replug, a power cut or audio.txt edited by
 	# hand had ALSA put back a level it stored before, quiet with no slider to raise it).
@@ -334,6 +386,22 @@ softvol_ready() {
 	head -c 8 /dev/zero | aplay -q -D default -t raw -f S16_LE -c 2 -r 48000 >/dev/null 2>&1
 	amixer -c "$1" sget OpenFrame >/dev/null 2>&1 || { log "the software volume control didn't appear on $1"; return 0; }
 	amixer -q -M -c "$1" sset OpenFrame "$LOW%" 2>/dev/null
+	return 0
+}
+
+# Playback, on card $1: made at once, as softvol_ready's is (else Sprite couldn't turn it down for an alarm till something had played), and at full, every time (an alarm's left it down, its Sprite stopped as it rang, and ALSA kept that).
+playback_ready() {
+	amixer -c "$1" sget Playback >/dev/null 2>&1 ||
+		head -c 8 /dev/zero | aplay -q -D default -t raw -f S16_LE -c 2 -r 48000 >/dev/null 2>&1
+	amixer -q -c "$1" sset Playback 100% 2>/dev/null || log "the Playback control didn't appear on $1"
+	return 0
+}
+
+# The control that silences what plays while an alarm rings: Playback, mixed; the DAC's own volume control, direct (none: nothing can, and what plays is stopped instead)
+mute_of() {
+	managed || return 0
+	if [ "$DIRECT" = yes ]; then mixer_of "$C_ID"
+	elif amixer -c "$C_ID" sget Playback >/dev/null 2>&1; then echo Playback; fi
 	return 0
 }
 
@@ -383,6 +451,8 @@ status)
 		echo "usbid=$([ "$C_KIND" = usb ] && echo "$C_USB")"
 		echo "direct=$DIRECT"
 		echo "mixer=$([ "$DIRECT" = yes ] || { m=$(mixer_of "$C_ID"); echo "${m:-OpenFrame}"; })"
+		echo "alert=$([ -n "$B_ID" ] && managed && echo yes || echo no)"
+		echo "mute=$(mute_of)"
 	fi
 	echo "mixer_rate=$(mixer_rate)"
 	echo "managed=$(managed && echo yes || echo no)"

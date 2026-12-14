@@ -6,6 +6,8 @@
 # unplugged, and back to it once it's in again; direct (plug straight to the DAC, its volume
 # at full) and back (low again); the OpenFrame's own chosen with the DAC in, and kept; a DAC
 # with no volume control getting a software one; a unit whose only card is a DAC; status;
+# Playback in front of the mixer, made at once and at full, and the alert device for alarms
+# on the OpenFrame's own card (with a DAC too), and what status says an alarm mutes;
 # the OpenFrame 2's DECT base (USB, mono at 16 kHz) not taken for a DAC; set refusing what
 # it doesn't know. In a Debian Trixie container (Docker) unless it's root
 # in one:
@@ -42,17 +44,20 @@ d=/tmp/mix/$card
 case "$cmd" in
 	scontrols) for f in "$d"/*; do [ -e "$f" ] && echo "Simple mixer control '${f##*/}',0"; done ;;
 	sget) [ -e "$d/$name" ] || exit 1; echo "Simple mixer control '$name',0"
-	      if [ "$(cat "$d/$name")" = none ]; then echo "  Capabilities: pswitch"; else echo "  Capabilities: pvolume pswitch"; fi ;;
+	      # (a software one, softvol's, is a volume alone, as ALSA has it)
+	      if [ "$(cat "$d/$name")" = none ]; then echo "  Capabilities: pswitch"
+	      elif [ "$name" = OpenFrame ] || [ "$name" = Playback ]; then echo "  Capabilities: volume"
+	      else echo "  Capabilities: pvolume pswitch"; fi ;;
 	sset) [ -e "$d/$name" ] && echo "${5%\%}" > "$d/$name" ;;
 esac
 EOF
 chmod 755 /stub/amixer
-# aplay: playing through a softvol default makes its control (at full, as ALSA does)
+# aplay: playing through the default makes its software controls (at full, as ALSA does)
 cat > /stub/aplay <<'EOF'
 #!/bin/bash
 cat > /dev/null
-card=$(sed -n '/type softvol/,/}/{s/.*card "\(.*\)".*/\1/p}' /tmp/asound.conf | head -1)
-[ -n "$card" ] && [ ! -e "/tmp/mix/$card/OpenFrame" ] && echo 100 > "/tmp/mix/$card/OpenFrame"
+awk '/type softvol/ { s = 1 } s && /name "/ { split($0, q, "\""); n = q[2] } s && /card "/ { split($0, q, "\""); print q[2], n; s = 0 }' /tmp/asound.conf |
+	while read -r card name; do [ -e "/tmp/mix/$card/$name" ] || echo 100 > "/tmp/mix/$card/$name"; done
 exit 0
 EOF
 chmod 755 /stub/aplay
@@ -83,6 +88,8 @@ mkdir -p /tmp/mix/MID /tmp/mix/DAC
 echo 50 > /tmp/mix/MID/Master; echo none > /tmp/mix/MID/IEC958
 echo 90 > /tmp/mix/DAC/PCM
 pcm() { grep -o 'hw:CARD=[A-Za-z0-9_]*' /tmp/asound.conf | head -1; }
+# asound.conf without the alert device (an alarm's, on the OpenFrame's own card): the output's part
+conf() { awk '/^# An alarm/ { skip = 1 } /^pcm\.alert(_mixer)? \{/ { skip = 1 } !skip { print } skip && /^}/ { skip = 0 }' /tmp/asound.conf; }
 setting() { sed -n "s/^$1=//p" $T; }
 
 # The images' old asound.conf, taken over.
@@ -123,6 +130,15 @@ $(cat /tmp/asound.conf)"
 st=$(bash $A status)
 grep -qx 'card=MID builtin - HDA Intel MID' <<< "$st" && grep -qx output=MID <<< "$st" && grep -qx mixer=Master <<< "$st" && grep -qx direct=no <<< "$st" &&
 	ok "status: the card, the output, its volume control" || bad "status" "$st"
+# Playback in front of the mixer, made at once at full; the alert device in the mixer, past it
+block() { sed -n "/^pcm\.$1 {/,/^}/p" /tmp/asound.conf; }
+block playback | grep -q 'slave.pcm "mixer"' && block playback | grep -q 'card "MID"' && block '!default' | grep -q 'slave.pcm "playback"' &&
+	block alert | grep -q 'slave.pcm "mixer"' && [ -z "$(block alert_mixer)" ] && [ "$(cat /tmp/mix/MID/Playback 2>/dev/null)" = 100 ] &&
+	ok "Playback in front of the mixer, at full; an alarm's sound past it" || bad "Playback and alert" "$(cat /tmp/asound.conf; ls /tmp/mix/MID)"
+grep -qx alert=yes <<< "$st" && grep -qx mute=Playback <<< "$st" && ok "status: an alarm mutes Playback" || bad "status: alert and mute" "$st"
+echo 0 > /tmp/mix/MID/Playback
+bash $A apply 2>/dev/null
+[ "$(cat /tmp/mix/MID/Playback)" = 100 ] && ok "Playback left down (Sprite stopped as an alarm rang): at full again" || bad "Playback put back" "$(cat /tmp/mix/MID/Playback)"
 
 # Someone's own asound.conf: left alone, by hotplug too.
 printf 'pcm.!default { type hw card 1 }\n' > /tmp/asound.conf
@@ -143,6 +159,11 @@ $(cat $T | grep -v '^#')
 $(cat /tmp/asound.conf)"
 echo 60 > /tmp/mix/DAC/PCM
 
+# A DAC, mixed: Playback on the DAC, an alarm's sound on the OpenFrame's own card in a mixer of its own (never the DAC)
+block playback | grep -q 'card "DAC"' && block alert | grep -q 'slave.pcm "alert_mixer"' && block alert_mixer | grep -q 'pcm "hw:CARD=MID"' &&
+	block alert_mixer | grep -qx $'\tipc_key 314108820' && ! block alert_mixer | grep -q DAC && bash $A status | grep -qx mute=Playback &&
+	ok "a DAC, mixed: Playback on it, an alarm's sound on the OpenFrame's own card" || bad "a DAC's alert device" "$(cat /tmp/asound.conf)"
+
 # Unplugged: the OpenFrame's own; back in: the DAC again, its volume as it was.
 cards mid
 bash $A hotplug 2>/dev/null
@@ -159,9 +180,9 @@ grep -q 'period_size 4410' /tmp/asound.conf && grep -q 'buffer_size 17640' /tmp/
 	ok "the mixer's periods 4410 frames; no converter named without openframe-resampler" || bad "periods, no converter" "$(cat /tmp/asound.conf)"
 touch /tmp/rate_openframe.so
 OF_AUDIO_RATEMOD=/tmp/rate_openframe.so bash $A apply 2>/dev/null
-[ "$(grep -cF 'rate_converter [ "openframe" "linear" ]' /tmp/asound.conf)" = 1 ] && ok "with openframe-resampler: plug uses its converter" || bad "the converter" "$(cat /tmp/asound.conf)"
+[ "$(conf | grep -cF 'rate_converter [ "openframe" "linear" ]')" = 1 ] && sed -n '/^pcm.alert {/,/^}/p' /tmp/asound.conf | grep -qF 'rate_converter [ "openframe" "linear" ]' && ok "with openframe-resampler: plug uses its converter, an alarm's too" || bad "the converter" "$(cat /tmp/asound.conf)"
 OF_AUDIO_RATEMOD=/tmp/rate_openframe.so bash $A set direct=yes 2>/dev/null
-grep -qF 'rate_converter [ "openframe" "linear" ]' /tmp/asound.conf && grep -q 'slave.pcm "hw:CARD=DAC"' /tmp/asound.conf && ! grep -q period_size /tmp/asound.conf &&
+grep -qF 'rate_converter [ "openframe" "linear" ]' /tmp/asound.conf && grep -q 'slave.pcm "hw:CARD=DAC"' /tmp/asound.conf && ! conf | grep -q period_size &&
 	ok "direct: the converter too (for a rate the DAC can't take), no mixer periods" || bad "direct, the converter" "$(cat /tmp/asound.conf)"
 OF_AUDIO_RATEMOD=/tmp/rate_openframe.so bash $A set direct=no 2>/dev/null
 rm /tmp/rate_openframe.so
@@ -175,12 +196,14 @@ grep -q 'rate 44100' /tmp/asound.conf && grep -q 'format S16_LE' /tmp/asound.con
 
 # Direct: straight to it, its volume at full; and back, low.
 out=$(bash $A set direct=yes 2>&1)
-grep -q 'slave.pcm "hw:CARD=DAC"' /tmp/asound.conf && ! grep -q 'format ' /tmp/asound.conf && ! grep -q 'rate ' /tmp/asound.conf &&
-	! grep -q dmix /tmp/asound.conf && [ "$(cat /tmp/mix/DAC/PCM)" = 100 ] &&
+grep -q 'slave.pcm "hw:CARD=DAC"' /tmp/asound.conf && ! conf | grep -q 'format ' && ! conf | grep -q 'rate ' &&
+	! conf | grep -q dmix && ! conf | grep -q softvol && [ "$(cat /tmp/mix/DAC/PCM)" = 100 ] &&
 	bash $A status | grep -qx mixer= && bash $A status | grep -qx direct=yes && ok "direct: plug straight to the DAC, its volume at full" || bad "direct" "$out
 $(cat /tmp/asound.conf)"
+sed -n '/^pcm.alert_mixer {/,/^}/p' /tmp/asound.conf | grep -q 'pcm "hw:CARD=MID"' && bash $A status | grep -qx mute=PCM && bash $A status | grep -qx alert=yes &&
+	ok "direct: an alarm's sound on the OpenFrame's own card, the DAC muted by its own control" || bad "direct: alert and mute" "$(bash $A status; cat /tmp/asound.conf)"
 bash $A set direct=no 2>/dev/null
-grep -q dmix /tmp/asound.conf && [ "$(cat /tmp/mix/DAC/PCM)" = 25 ] && ok "volume control again: mixed, low" || bad "volume control again" "$(cat /tmp/mix/DAC/PCM)"
+conf | grep -q dmix && [ "$(cat /tmp/mix/DAC/PCM)" = 25 ] && ok "volume control again: mixed, low" || bad "volume control again" "$(cat /tmp/mix/DAC/PCM)"
 
 # Direct, and the DAC's level put back by ALSA as it comes in again (a replug, a power cut):
 # the next hotplug has it at full again, with no slider there to raise it.
@@ -217,7 +240,7 @@ mkdir -p /tmp/mix/Audio; echo 40 > /tmp/mix/Audio/PCM
 cards mid dac1 other2
 bash $A set output=08bb:2704 direct=yes 2>/dev/null
 bash $A set output=0d8c:0014 2>/dev/null
-[ "$(setting direct)" = 08bb:2704 ] && [ "$(pcm)" = hw:CARD=Audio ] && grep -q dmix /tmp/asound.conf && [ "$(cat /tmp/mix/Audio/PCM)" = 40 ] &&
+[ "$(setting direct)" = 08bb:2704 ] && [ "$(pcm)" = hw:CARD=Audio ] && conf | grep -q dmix && [ "$(cat /tmp/mix/Audio/PCM)" = 40 ] &&
 	bash $A status | grep -qx direct=no && ok "direct for one DAC: another chosen after it is mixed, its volume as it was" ||
 	bad "direct for one DAC, another chosen" "$(setting direct); $(cat /tmp/mix/Audio/PCM)
 $(cat /tmp/asound.conf)"
@@ -227,7 +250,7 @@ grep -q 'slave.pcm "hw:CARD=DAC"' /tmp/asound.conf && [ "$(cat /tmp/mix/DAC/PCM)
 bash $A set output=0d8c:0014 direct=yes 2>/dev/null
 [ "$(setting direct)" = "08bb:2704 0d8c:0014" ] && ok "both direct: direct=08bb:2704 0d8c:0014" || bad "both direct" "$(setting direct)"
 bash $A set direct=no 2>/dev/null
-[ "$(setting direct)" = 08bb:2704 ] && grep -q dmix /tmp/asound.conf && ok "direct=no for the output's DAC alone" || bad "direct=no for one" "$(setting direct)"
+[ "$(setting direct)" = 08bb:2704 ] && conf | grep -q dmix && ok "direct=no for the output's DAC alone" || bad "direct=no for one" "$(setting direct)"
 # audio.txt from before, direct=yes: the output's DAC's, and written so as another's chosen.
 sed -i 's/^direct=.*/direct=yes/; s/^output=.*/output=08bb:2704/' $T
 bash $A apply 2>/dev/null
@@ -256,17 +279,21 @@ grep -q "^## Audio" $T && grep -q "^# The DACs that get the audio direct" $T && 
 rm /tmp/mix/DAC/PCM; echo none > /tmp/mix/DAC/Switch
 bash $A set output=08bb:2704 2>/dev/null
 grep -q 'type softvol' /tmp/asound.conf && grep -q 'name "OpenFrame"' /tmp/asound.conf && bash $A status | grep -qx mixer=OpenFrame &&
-	ok "a DAC with no volume control: a software one" || bad "no volume control" "$(cat /tmp/asound.conf)"
+	sed -n '/^pcm.playback {/,/^}/p' /tmp/asound.conf | grep -q 'slave.pcm "openframe_volume"' &&
+	ok "a DAC with no volume control: a software one, behind Playback" || bad "no volume control" "$(cat /tmp/asound.conf)"
 [ "$(cat /tmp/mix/DAC/OpenFrame 2>/dev/null)" = 25 ] && ok "made straight away (not at full when something first plays), at 25%" ||
 	bad "the software control made at once, low" "$(ls /tmp/mix/DAC; cat /tmp/mix/DAC/OpenFrame 2>&1)"
-rm -f /tmp/mix/DAC/OpenFrame /tmp/mix/DAC/Switch
+bash $A set direct=yes 2>/dev/null
+bash $A status | grep -qx mute= && ok "direct, with no control of its own: nothing an alarm can mute it by" || bad "direct, no control" "$(bash $A status)"
+bash $A set direct=no 2>/dev/null
+rm -f /tmp/mix/DAC/OpenFrame /tmp/mix/DAC/Playback /tmp/mix/DAC/Switch
 echo 40 > /tmp/mix/DAC/PCM
 
 # A unit whose only card is a DAC (the OpenFrame's own turned off): that, whatever's asked.
 bash $A set output=builtin 2>/dev/null
 cards dac0
 bash $A apply 2>/dev/null
-[ "$(pcm)" = hw:CARD=DAC ] && grep -qx $'\tipc_key 314108820' /tmp/asound.conf && ok "only a DAC: that" || bad "only a DAC" "$(cat /tmp/asound.conf)"
+[ "$(pcm)" = hw:CARD=DAC ] && grep -qx $'\tipc_key 314108820' /tmp/asound.conf && ! grep -q 'pcm.alert' /tmp/asound.conf && bash $A status | grep -qx alert=no && ok "only a DAC: that, and no alert device" || bad "only a DAC" "$(cat /tmp/asound.conf)"
 
 # The OpenFrame 2's own DECT base (mono, 16 kHz): not an output, nor a new DAC to switch to.
 rm -f /tmp/state/seen
