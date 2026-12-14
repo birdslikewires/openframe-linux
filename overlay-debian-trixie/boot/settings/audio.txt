@@ -4,7 +4,8 @@
 # (vendor:product, such as 08bb:2704: Settings on the screen show it, under Audio). A DAC
 # plugged in for the first time becomes the output by itself; unplugged, the sound comes from
 # the OpenFrame until it's back. Alarms always ring on the OpenFrame's own speaker or
-# headphone socket, never a DAC, with anything else playing muted until they stop.
+# headphone socket, and a DAC only if alarms= below lists it, with anything else playing
+# muted until they stop.
 output=builtin
 
 # The DACs that get the audio direct, by their USB ids (spaces between): each is sent the
@@ -12,6 +13,11 @@ output=builtin
 # volume on your amplifier; only one app can play at a time. A DAC not listed lets the
 # OpenFrame set the volume, and mixes the sound of several apps.
 direct=
+
+# The DACs that alarms ring through as well as the OpenFrame's own speaker, by their USB ids
+# (spaces between): for an OpenFrame with no speaker of its own, or to hear them on your
+# hi-fi too. With Direct to DAC, whatever's playing stops for an alarm rather than going quiet.
+alarms=
 
 # The rate the OpenFrame mixes at when the audio isn't sent direct. 44100 (44.1 kHz) suits
 # music, most of which is made at that rate, and 48000 (48 kHz) suits video. Audio at the

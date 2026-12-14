@@ -164,6 +164,21 @@ block playback | grep -q 'card "DAC"' && block alert | grep -q 'slave.pcm "alert
 	block alert_mixer | grep -qx $'\tipc_key 314108820' && ! block alert_mixer | grep -q DAC && bash $A status | grep -qx mute=Playback &&
 	ok "a DAC, mixed: Playback on it, an alarm's sound on the OpenFrame's own card" || bad "a DAC's alert device" "$(cat /tmp/asound.conf)"
 
+# Alarms through the DAC too (alarms=yes): alert_dac into its mixer, past Playback; set for that DAC alone; a service playing isn't restarted for it, as nothing else changes
+rm -rf /tmp/procfs /tmp/restarts; player 101 /system.slice/shairport-sync.service
+bash $A set alarms=yes 2>/dev/null
+sed -n '/^pcm.alert_dac {/,/^}/p' /tmp/asound.conf | grep -q 'slave.pcm "mixer"' && [ "$(setting alarms)" = 08bb:2704 ] && bash $A status | grep -qx alarms=yes &&
+	bash $A status | grep -qx mute=Playback && block alert | grep -q 'slave.pcm "alert_mixer"' && [ ! -e /tmp/restarts ] &&
+	ok "alarms through the DAC: alert_dac into its mixer, the OpenFrame's own still rung, nothing restarted" || bad "alarms through the DAC" "$(setting alarms); $(cat /tmp/restarts 2>&1); $(cat /tmp/asound.conf)"
+bash $A set direct=yes 2>/dev/null
+sed -n '/^pcm.alert_dac {/,/^}/p' /tmp/asound.conf | grep -q 'slave.pcm "hw:CARD=DAC"' && bash $A status | grep -qx mute= &&
+	ok "and direct: alert_dac to the DAC itself, nothing to mute by (what plays stops)" || bad "alarms through a direct DAC" "$(bash $A status; cat /tmp/asound.conf)"
+bash $A set direct=no 2>/dev/null
+bash $A set alarms=no 2>/dev/null
+! grep -q alert_dac /tmp/asound.conf && [ -z "$(setting alarms)" ] && bash $A status | grep -qx alarms=no && ok "alarms=no: the OpenFrame's own alone again" || bad "alarms=no" "$(setting alarms); $(cat /tmp/asound.conf)"
+rm -rf /tmp/procfs /tmp/restarts
+echo 60 > /tmp/mix/DAC/PCM
+
 # Unplugged: the OpenFrame's own; back in: the DAC again, its volume as it was.
 cards mid
 bash $A hotplug 2>/dev/null
@@ -268,6 +283,7 @@ bash $A hotplug 2>/dev/null
 bash $A set output=08bb:2704 2>/dev/null; bash $A set direct=no 2>/dev/null
 cards mid dac1
 bash $A set output=builtin direct=yes >/dev/null 2>&1 && bad "direct for the OpenFrame's own refused" || ok "direct for the OpenFrame's own refused"
+bash $A set output=builtin alarms=yes >/dev/null 2>&1 && bad "alarms= for the OpenFrame's own refused" || ok "alarms= for the OpenFrame's own refused"
 
 # The OpenFrame's own chosen with the DAC in: kept, through a hotplug.
 bash $A set output=builtin 2>/dev/null
@@ -281,6 +297,9 @@ bash $A set output=08bb:2704 2>/dev/null
 grep -q 'type softvol' /tmp/asound.conf && grep -q 'name "OpenFrame"' /tmp/asound.conf && bash $A status | grep -qx mixer=OpenFrame &&
 	sed -n '/^pcm.playback {/,/^}/p' /tmp/asound.conf | grep -q 'slave.pcm "openframe_volume"' &&
 	ok "a DAC with no volume control: a software one, behind Playback" || bad "no volume control" "$(cat /tmp/asound.conf)"
+bash $A set alarms=yes 2>/dev/null
+sed -n '/^pcm.alert_dac {/,/^}/p' /tmp/asound.conf | grep -q 'slave.pcm "openframe_volume"' && ok "and alarms through it: at its software volume, past Playback" || bad "alarms through a DAC with a software volume" "$(cat /tmp/asound.conf)"
+bash $A set alarms=no 2>/dev/null
 [ "$(cat /tmp/mix/DAC/OpenFrame 2>/dev/null)" = 25 ] && ok "made straight away (not at full when something first plays), at 25%" ||
 	bad "the software control made at once, low" "$(ls /tmp/mix/DAC; cat /tmp/mix/DAC/OpenFrame 2>&1)"
 bash $A set direct=yes 2>/dev/null

@@ -10,12 +10,14 @@
 ##                         alert=yes|no (yes: the alert device, the OpenFrame's own card),
 ##                         mute=<the control that silences what plays, for an alarm: Playback
 ##                         mixed, the DAC's own direct, empty if there's none>,
+##                         alarms=yes|no (yes: alarms ring through the output's DAC too, by
+##                         the alert_dac device),
 ##                         mixer_rate=44100|48000 (the mixer's rate, from audio.txt),
 ##                         managed=yes|no (no: asound.conf is someone's own, left alone)
-##    of-audio set [output=builtin|<vid:pid>] [direct=yes|no] [mixer_rate=44100|48000]
+##    of-audio set [output=builtin|<vid:pid>] [direct=yes|no] [alarms=yes|no] [mixer_rate=44100|48000]
 ##                         changes audio.txt (as root: it's on OF-BOOT) and applies it.
-##                         direct= is for the DAC being set (output=, or else the one
-##                         chosen already). Turning a DAC's volume control on again starts
+##                         direct= and alarms= are for the DAC being set (output=, or else
+##                         the one chosen already). Turning a DAC's volume control on again starts
 ##                         it low.
 ##    of-audio apply       writes asound.conf for audio.txt and the cards there are now
 ##    of-audio hotplug     a card has come or gone (udev, through of-audio-hotplug.service):
@@ -48,6 +50,11 @@
 ##  (passing the sound through exactly as it is) except while an alarm rings, when Sprite turns
 ##  it right down, so what's playing carries on unheard and comes back after. Direct, Sprite
 ##  mutes the DAC by its own control instead (none: what plays is stopped).
+##  An OpenFrame with no speaker of its own (or an owner who wants them on the hi-fi too) can
+##  have alarms ring through a DAC as well: alarms= in audio.txt lists the DACs, and for the
+##  output's, alert_dac plays to it, mixed past Playback (its volume the DAC's), or direct to it
+##  once what plays has stopped (it can only play one thing then, so nothing mutes for an
+##  alarm). Changing that changes nothing else, so nothing playing is started again for it.
 ##
 ##  The mixer runs at 44.1 kHz, as most music is, or at 48 kHz with mixer_rate=48000 in
 ##  audio.txt, as most video is (for a DAC that takes it: one that doesn't, at the other).
@@ -134,7 +141,12 @@ direct_dacs() {
 	tr ', ' '\n\n' <<< "$d" | grep -xE '[0-9a-f]{4}:[0-9a-f]{4}' | sort -u
 }
 
-# The card to use (sets C_N C_ID C_KIND C_USB C_NAME and DIRECT): the DAC chosen if it's in,
+# The DACs alarms ring through too (alarms=, by usb id, spaces or commas between), a line each.
+alarm_dacs() {
+	tr ', ' '\n\n' <<< "$(setting alarms)" | grep -xE '[0-9a-f]{4}:[0-9a-f]{4}' | sort -u
+}
+
+# The card to use (sets C_N C_ID C_KIND C_USB C_NAME, DIRECT and ALARMS): the DAC chosen if it's in,
 # otherwise the OpenFrame's own, otherwise any card there is. DIRECT if it's a DAC that goes
 # direct. And the OpenFrame's own card, B_N and B_ID, for alarms (empty if there's none).
 choose() {
@@ -146,11 +158,12 @@ choose() {
 		[ "$kind" = usb ] && [ "$u" = "$want" ] && [ -z "$chosen" ] && chosen="$n $id $kind $u $name"
 	done < <(cards)
 	chosen=${chosen:-${builtin:-$first}}
-	C_N="" C_ID="" C_KIND="" C_USB="" C_NAME="" DIRECT=no B_N="" B_ID=""
+	C_N="" C_ID="" C_KIND="" C_USB="" C_NAME="" DIRECT=no ALARMS=no B_N="" B_ID=""
 	[ -n "$builtin" ] && read -r B_N B_ID _ <<< "$builtin"
 	[ -n "$chosen" ] || return 1
 	read -r C_N C_ID C_KIND C_USB C_NAME <<< "$chosen"
 	[ "$C_KIND" = usb ] && direct_dacs | grep -qxF "$C_USB" && DIRECT=yes
+	[ "$C_KIND" = usb ] && alarm_dacs | grep -qxF "$C_USB" && ALARMS=yes
 	return 0
 }
 
@@ -237,7 +250,7 @@ dac_way() {
 apply() {
 	managed || { log "$ASOUND is someone's own: left as it is"; return 0; }
 	choose || { log "no sound cards"; return 0; }
-	local mixer key conf conv="" periods="" rate
+	local mixer key conf conv="" periods="" rate to=mixer was
 	DAC_FMT="" DAC_RATE=""
 	[ "$C_KIND" = usb ] && dac_way "$C_N"
 	# plug's converter, for audio at a rate the card (or mixer) isn't at
@@ -280,7 +293,6 @@ pcm.mixer {
 		1 1
 	}
 }"
-		local to=mixer
 		if [ -z "$mixer" ]; then
 			to=openframe_volume
 			conf="$conf
@@ -341,6 +353,15 @@ pcm.alert {
 	slave.pcm \"alert_mixer\"
 }"
 	fi
+	# An alarm's sound through the DAC too (alarms=): mixed, past Playback, at the DAC's volume; direct, to the DAC itself, once what plays has let it go
+	if [ "$ALARMS" = yes ]; then
+		conf="$conf
+# An alarm's sound through the DAC as well (alarms= in audio.txt).
+pcm.alert_dac {
+	type plug$conv
+	slave.pcm \"$([ "$DIRECT" = yes ] && echo "hw:CARD=$C_ID" || echo "$to")\"
+}"
+	fi
 	conf="$MARK
 # (An asound.conf of your own: take this line out, and of-audio leaves it alone.)
 $conf
@@ -348,9 +369,15 @@ ctl.!default {
 	type hw
 	card \"$C_ID\"
 }"
-	if [ "$conf" != "$(cat "$ASOUND" 2>/dev/null)" ]; then
+	was=$(cat "$ASOUND" 2>/dev/null)
+	if [ "$conf" != "$was" ]; then
 		printf '%s\n' "$conf" > "$ASOUND.new" && chmod 644 "$ASOUND.new" && mv -f "$ASOUND.new" "$ASOUND" ||
 			{ log "couldn't write $ASOUND"; return 1; }
+	fi
+	# Only where alarms go changed: nothing that plays goes another way, so nothing's done for it
+	if [ "$conf" != "$was" ] && [ "$(conf_main <<< "$conf")" = "$(conf_main <<< "$was")" ]; then
+		log "alarms: $([ "$ALARMS" = yes ] && echo "through $C_NAME too" || echo "on the OpenFrame's own")"
+	elif [ "$conf" != "$was" ]; then
 		log "sound: $C_NAME ($C_ID)$([ "$DIRECT" = yes ] && echo ", direct")"
 		# A DAC switched over now, if it must be (a relay clicking over, say): a tenth of a
 		# second of silence the new way, as CD audio is (16-bit, 44.1 kHz, the commonest), so
@@ -389,6 +416,11 @@ softvol_ready() {
 	return 0
 }
 
+# asound.conf (on stdin) without what's for alarms: the way everything else goes
+conf_main() {
+	awk '/^# An alarm/ { next } /^pcm\.alert(_mixer|_dac)? \{/ { skip = 1 } !skip { print } skip && /^}/ { skip = 0 }'
+}
+
 # Playback, on card $1: made at once, as softvol_ready's is (else Sprite couldn't turn it down for an alarm till something had played), and at full, every time (an alarm's left it down, its Sprite stopped as it rang, and ALSA kept that).
 playback_ready() {
 	amixer -c "$1" sget Playback >/dev/null 2>&1 ||
@@ -400,7 +432,8 @@ playback_ready() {
 # The control that silences what plays while an alarm rings: Playback, mixed; the DAC's own volume control, direct (none: nothing can, and what plays is stopped instead)
 mute_of() {
 	managed || return 0
-	if [ "$DIRECT" = yes ]; then mixer_of "$C_ID"
+	if [ "$DIRECT" = yes ] && [ "$ALARMS" = yes ]; then return 0 # (the alarm's on the DAC too, and only one thing plays on it: what plays stops)
+	elif [ "$DIRECT" = yes ]; then mixer_of "$C_ID"
 	elif amixer -c "$C_ID" sget Playback >/dev/null 2>&1; then echo Playback; fi
 	return 0
 }
@@ -453,6 +486,7 @@ status)
 		echo "mixer=$([ "$DIRECT" = yes ] || { m=$(mixer_of "$C_ID"); echo "${m:-OpenFrame}"; })"
 		echo "alert=$([ -n "$B_ID" ] && managed && echo yes || echo no)"
 		echo "mute=$(mute_of)"
+		echo "alarms=$ALARMS"
 	fi
 	echo "mixer_rate=$(mixer_rate)"
 	echo "managed=$(managed && echo yes || echo no)"
@@ -460,22 +494,24 @@ status)
 	;;
 set)
 	shift
-	OUT="" DIR="" MRATE=""
+	OUT="" DIR="" MRATE="" ALM=""
 	for kv in "$@"; do
 		case "$kv" in
 			output=builtin) OUT=builtin ;;
 			output=[0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f][0-9a-f][0-9a-f][0-9a-f]) OUT=${kv#output=} ;;
 			direct=yes|direct=no) DIR=${kv#direct=} ;;
+			alarms=yes|alarms=no) ALM=${kv#alarms=} ;;
 			mixer_rate=44100|mixer_rate=48000) MRATE=${kv#mixer_rate=} ;;
-			*) echo "of-audio set: output=builtin or a vid:pid, direct=yes or no, mixer_rate=44100 or 48000 ($kv?)"; exit 2 ;;
+			*) echo "of-audio set: output=builtin or a vid:pid, direct=yes or no, alarms=yes or no, mixer_rate=44100 or 48000 ($kv?)"; exit 2 ;;
 		esac
 	done
-	[ -n "$OUT$DIR$MRATE" ] || { echo "of-audio set: output=, direct= or mixer_rate="; exit 2; }
+	[ -n "$OUT$DIR$MRATE$ALM" ] || { echo "of-audio set: output=, direct=, alarms= or mixer_rate="; exit 2; }
 	[ "$(id -u)" -eq 0 ] || [ "${OF_AUDIO_NOBOOTRW:-}" ] || { echo "of-audio set needs root: audio.txt is on OF-BOOT."; exit 1; }
 	# direct= for the DAC being set: output= if it's one, otherwise the one chosen already.
 	DAC=${OUT:-$(setting output)}
 	[ "$DAC" = builtin ] && DAC=""
 	if [ -n "$DIR" ] && [ -z "$DAC" ]; then echo "of-audio set: direct= is for a DAC, and the output is the OpenFrame's own"; exit 2; fi
+	if [ -n "$ALM" ] && [ -z "$DAC" ]; then echo "of-audio set: alarms= is for a DAC, and the output is the OpenFrame's own"; exit 2; fi
 	LIST=$(direct_dacs)
 	WAS=no; [ -n "$DAC" ] && grep -qxF "$DAC" <<< "$LIST" && WAS=yes
 	ARGS=()
@@ -487,6 +523,10 @@ set)
 	elif [ "$(setting direct)" = yes ]; then
 		# "yes" from before: written as the DAC it meant, before the output changes
 		ARGS+=("direct=$(paste -sd ' ' - <<< "$LIST")")
+	fi
+	if [ -n "$ALM" ]; then
+		ALIST=$(alarm_dacs | grep -vxF "$DAC"; [ "$ALM" = yes ] && echo "$DAC")
+		ARGS+=("alarms=$(sort -u <<< "$ALIST" | grep . | paste -sd ' ' -)")
 	fi
 	write_settings "${ARGS[@]}" || exit 1
 	apply
