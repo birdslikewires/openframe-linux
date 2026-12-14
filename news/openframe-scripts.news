@@ -1,3 +1,4 @@
+26.12.61	Each OpenFrame keeps the same wired network address whatever's installed, after restarting once by itself to remember it.
 26.12.59	Alarms can ring through a USB DAC as well as the OpenFrame's own speaker, when you turn that on for it.
 26.12.58	Alarms ring on the OpenFrame's own speaker or headphone socket, rather than through a USB DAC.
 26.12.51	An OpenFrame whose internal memory keeps failing now asks to be reinstalled, rather than restarting every night.

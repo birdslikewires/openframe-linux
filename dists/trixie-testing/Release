@@ -1,24 +1,24 @@
 Architectures: all i386
 Codename: trixie-testing
 Components: main
-Date: Mon, 14 Dec 2026 21:44:26 +0000
+Date: Mon, 14 Dec 2026 23:25:32 +0000
 Description: OpenFrame Linux packages before release, for test units
 Label: OpenFrame Linux testing
 Origin: OpenFrame
 Suite: trixie-testing
 MD5Sum:
- 3714226c1cdc8f4ee870ec2cdc9d1765             1546 Release
- 27150b87a2109505843a67ed69f668e4             3295 main/binary-i386/Packages
- baed1faab0d3ec64458c08b61489a296             1558 main/binary-i386/Packages.gz
+ 8f94028669777908e0b2f9ed11262eee             1546 Release
+ 3d60eaad595bf9ec3640b980b7067816             3295 main/binary-i386/Packages
+ a08d3c0b4ad8fe66a12ac34d8bc0cb7a             1561 main/binary-i386/Packages.gz
 SHA1:
- 48976f2a8c82fa4f2493a1ae4030dafb81a503c2             1546 Release
- 8c47ef26844e59ed133ae6d454bb7bc479761101             3295 main/binary-i386/Packages
- 1d6fa3e89eac01893f23e94f3d2d6733911f2905             1558 main/binary-i386/Packages.gz
+ 677524457ec9a0a95a2cd875fa797c3c5690da02             1546 Release
+ ff5a87da6c0329db2b8757bea5dddaf76fdb0dff             3295 main/binary-i386/Packages
+ fd2525b1403ab64901f84b7e041a0b39cdf65843             1561 main/binary-i386/Packages.gz
 SHA256:
- 890d884c19cf915a5167fb031257b4ab0626737116fd5ece01c8e4ee45e3305e             1546 Release
- f94f0fc2d221ba27b408f615e6e96b633bbd3f81106009c3f05aa33bb300eaf8             3295 main/binary-i386/Packages
- 2d293edcc13eda83a416a8b1789ce560178eb2795e3a4e76bec5b0ec97919637             1558 main/binary-i386/Packages.gz
+ 54b23d45a9418de253a22ad81d24289d2f28d85e109f681f12c18720a5692099             1546 Release
+ e0a31b4b1bbc57616af27914baffc849f5d9dcc75b83e96e0969469affdbaf95             3295 main/binary-i386/Packages
+ 5cd53e7f95827fca1df9e8d21c8762070b8072c0222f7a81f107711bffc67030             1561 main/binary-i386/Packages.gz
 SHA512:
- 619386d66ad926a5e86e82279a93cb03c2880a1e4355539f464b257e1b12884781386442e24a812118dc065fdbbe5987ff80d13b5bcf090ebd941beac0c0fa43             1546 Release
- 54b3aeaeeab727a0d5de19aae38ca3d14a7df1756064017cc7a4a45d1a61f331f7cf65e1459bd637488a7268087115b72bd59feab6aa6464c81f5e51ac708df0             3295 main/binary-i386/Packages
- 66f35c4753cb7b73197161874d857776d1602604df155e4184ba4d4bf911f293bca62b6e0506f456ad633e1cf0ae42533728bd66f1e65efa0f5a483f0bee7b72             1558 main/binary-i386/Packages.gz
+ 24a1cce73d4476e46ad74e3e9df7756799f2311aca1df0fb710bbffc40bd9327eb71778ab59ebbf6c0defd9bc39840c32e692838c3525ca1b452858826cb59b4             1546 Release
+ 82c16f49fd5ea259ac5887832349e802e42d318dc5afc183f8eff362b1c5eb4e23b843b0cdeafd254c10a8fbee848e0de853305c0ed5127af81736d8220288ce             3295 main/binary-i386/Packages
+ 77f9df9e0c6e2b31f00458e2bfc3e3c861b203c8b1b9518938e56b1e9a0172d7a6e7e81b2f927685a4817b7fe394808b02b5c05f8ba2a94a09c4989515958fe5             1561 main/binary-i386/Packages.gz
