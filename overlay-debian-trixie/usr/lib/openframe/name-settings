@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## name-settings v26.11.1 (23rd November 2026)
+## name-settings v26.12.1 (14th December 2026)
 ##  The OpenFrame's name, from OF-BOOT/settings/name.txt (/boot/settings/name.txt): applied
 ##  at each start, before the network (of-name-settings.service), and by Sprite's helper as
 ##  soon as Sprite changes it.
@@ -11,13 +11,23 @@
 ##           that name, and the unit answers to it over LLMNR (Windows). Not mDNS
 ##           (andys-kitchen.local): systemd-resolved reading every mDNS packet on a busy
 ##           home network took about 15% of an OF1's CPU, all the time.
-##           Empty, or with nothing in it a hostname can use: openframe.
+##           Empty, or with nothing in it a hostname can use: openframe and the last four
+##           characters of the MAC made from its internal memory (openframe-c3f3), with no
+##           pretty name, so units are told apart on a router as they're set up; plain
+##           openframe if the chip can't be read.
+##    player=  its name for music, which everything that plays music here goes by (AirPlay,
+##           Lyrion, and later Spotify), apart from the name above, as a name on the network
+##           isn't always one to show to everyone. Written to /etc/openframe/player-name,
+##           one line, for those services to read. Empty: OpenFrame-C3F3 as above, or
+##           OpenFrame. Renaming the player in Lyrion changes it here, through Sprite's helper.
 ##  Without name.txt, nothing changes. Read as ssh-settings reads ssh.txt: the key's case
 ##  and spaces around it don't matter, one pair of matching quotes is taken off, and the
 ##  last name= counts.
 
 SETTINGS="/boot/settings/name.txt"
+PLAYERFILE="${OF_PLAYER_NAME:-/etc/openframe/player-name}"
 DEFAULT="openframe"
+MMCID="${OF_MMC_ID:-/usr/lib/openframe/mmc-id}"
 
 log() { echo "name-settings: $*"; }
 
@@ -33,6 +43,18 @@ host_for() {
 	echo "${h:-$DEFAULT}"
 }
 
+# The name for an OpenFrame never named, and its default name for music: OpenFrame-C3F3, from
+# the MAC made from its internal memory; nothing if the chip can't be read. (As its name it's
+# taken in lower case, openframe-c3f3: a hostname only.)
+default_name() {
+	local mac
+	mac=$("$MMCID" mac 2>/dev/null) || return 0
+	[[ "$mac" =~ ^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$ ]] || return 0
+	mac="${mac//:/}"
+	mac="${mac: -4}"
+	echo "OpenFrame-${mac^^}"
+}
+
 # A value for /etc/machine-info, in double quotes: \, ", $ and ` escaped.
 quoted() {
 	local v="$1"
@@ -42,7 +64,7 @@ quoted() {
 
 [ -r "$SETTINGS" ] || exit 0
 
-NAME=""
+NAME="" PLAYER=""
 while IFS= read -r line || [ -n "$line" ]; do
 	line="${line%$'\r'}"
 	line="${line#$'\xef\xbb\xbf'}"
@@ -51,20 +73,34 @@ while IFS= read -r line || [ -n "$line" ]; do
 	v="${line#*=}"
 	k="${k//[[:space:]]/}"
 	k="${k,,}"
-	[ "$k" = name ] || continue
+	[ "$k" = name ] || [ "$k" = player ] || continue
 	v="${v#"${v%%[![:space:]]*}"}"
 	v="${v%"${v##*[![:space:]]}"}"
 	if (( ${#v} >= 2 )) && [[ ${v:0:1} == [\"\'] && ${v: -1} == "${v:0:1}" ]]; then
 		v="${v:1:${#v}-2}"
 	fi
-	NAME="$v"
+	if [ "$k" = name ]; then NAME="$v"; else PLAYER="$v"; fi
 done < "$SETTINGS"
+
+# The name for music: written whenever it changes, before anything else (a name with control
+# characters leaves it as it was)
+if [[ "$PLAYER" =~ [[:cntrl:]] ]]; then
+	log "the player name in name.txt has control characters in it: left as it was"
+else
+	[ -n "$PLAYER" ] || PLAYER=$(default_name)
+	[ -n "$PLAYER" ] || PLAYER=OpenFrame
+	if [ "$(cat "$PLAYERFILE" 2>/dev/null)" != "$PLAYER" ]; then
+		mkdir -p "${PLAYERFILE%/*}" && printf '%s\n' "$PLAYER" > "$PLAYERFILE.new" && chmod 644 "$PLAYERFILE.new" &&
+			mv -f "$PLAYERFILE.new" "$PLAYERFILE" && log "named $PLAYER for music"
+	fi
+fi
 
 if [[ "$NAME" =~ [[:cntrl:]] ]]; then
 	log "the name in name.txt has control characters in it: left as it was"
 	exit 0
 fi
 
+if [ -z "$NAME" ]; then NAME=$(default_name); NAME="${NAME,,}"; fi
 HOST=$(host_for "$NAME")
 PRETTY="$NAME"
 [ "$PRETTY" = "$HOST" ] && PRETTY="" # nothing to it but the hostname

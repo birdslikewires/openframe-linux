@@ -4,7 +4,8 @@
 # (lower case, accents off, apostrophes dropped, anything else a hyphen, at most 63, ends
 # trimmed), /etc/hostname and /etc/hosts' 127.0.1.1 line follow it, and the name as written
 # is kept as the pretty hostname in /etc/machine-info, with that file's other lines; an empty
-# name (the template's) is openframe, with no pretty name; a name with control characters
+# name (the template's) is openframe-c3f3 (the internal memory's MAC's last four digits), or
+# openframe if the chip can't be read, with no pretty name; a name with control characters
 # changes nothing; without name.txt nothing changes. It needs root and /boot, so it runs
 # itself in a Debian Trixie container (Docker) unless it's root already:
 #   bash tests/test_name_settings.sh
@@ -54,6 +55,28 @@ check "at most 63, no hyphen at the end" "name=$(printf 'a%.0s' {1..62}) bcd" "$
 check "nothing usable: openframe" "name=!!!" openframe '"!!!"'
 check "the last name= counts" $'name=First\nname=Second' second '"Second"'
 check "empty: openframe, no pretty name" "name=" openframe ""
+# never named, with the internal memory read: OpenFrame and its MAC's last four digits
+printf '#!/bin/sh\n[ "$1" = mac ] && echo 02:13:97:a9:c3:f3\n' > /tmp/mmc-id; chmod +x /tmp/mmc-id
+export OF_MMC_ID=/tmp/mmc-id
+check "empty, the chip read: openframe-c3f3, no pretty name" "name=" openframe-c3f3 ""
+check "a name still wins over the chip's" "name=Kitchen" kitchen '"Kitchen"'
+# the name for music, apart from the OpenFrame's: the default when empty, whatever the OpenFrame's called
+player() {
+	local what="$1" want="$2"; shift 2
+	cp "$T" $N
+	printf '%s\n' "$@" >> $N
+	out=$(bash $S 2>&1)
+	[ "$(cat /etc/openframe/player-name)" = "$want" ] && [ "$(stat -c %a /etc/openframe/player-name)" = 644 ] && ok "$what" || bad "$what" "$out
+player-name: $(cat /etc/openframe/player-name)"
+}
+player "music: empty, the OpenFrame named: OpenFrame-C3F3" OpenFrame-C3F3 "name=Bench Unit 3" "player="
+[ "$(cat /etc/hostname)" = bench-unit-3 ] && ok "music: the hostname its own" || bad "music: the hostname its own" "$(cat /etc/hostname)"
+player "music: a name of its own" "Den Speaker" "name=Bench Unit 3" 'player="Den Speaker"'
+[ "$(cat /etc/hostname)" = bench-unit-3 ] && ok "music: its name leaves the hostname alone" || bad "music: its name leaves the hostname alone" "$(cat /etc/hostname)"
+printf '#!/bin/sh\nexit 1\n' > /tmp/mmc-id
+check "empty, the chip unreadable: openframe" "name=" openframe ""
+player "music: empty, the chip unreadable: OpenFrame" OpenFrame "name="
+unset OF_MMC_ID
 
 cp "$T" $N; printf 'name=Kitchen\n' >> $N; bash $S >/dev/null 2>&1
 cp "$T" $N; printf 'name=Bad\001name\n' >> $N
