@@ -261,8 +261,10 @@ fw_vendor() {
 }
 
 # The BlwMac.efi line for boot.nsh (no volume: the script's own), or
-# nothing. They carry the LAN MAC when of-netplan made it from the internal memory: the
-# firmware uses it as it is, and for a UUID. Otherwise the WLAN card's MAC if it's the
+# nothing. They carry the MAC made from the internal memory, whenever of-netplan could
+# (even with another MAC set in settings/network.yaml for Linux): the firmware uses it as it
+# is, and for a UUID. If it couldn't, the MAC NVRAM holds stays when it's the LAN MAC in
+# use. Otherwise the WLAN card's MAC if it's the
 # card's own (burned-in) address: the firmware makes the LAN MAC, serial number and UUID
 # from it. Failing
 # that, the LAN MAC if it was generated (no card): the firmware uses it as it is,
@@ -284,10 +286,15 @@ mac_lines() {
 	fi
 	[[ "$VENDOR" == "BirdsLikeWires" ]] || return 0
 	[ -f "$MACEFI" ] || return 0
+	# The internal memory's, whatever MAC Linux uses (one set in settings/network.yaml
+	# is Linux's business only)
 	MAC=$(usable_mac "$MMCMACFILE")
-	if [[ "$MAC" == "" ]] || [[ "$MAC" != "$(usable_mac "$LANMACFILE")" ]]; then
-		# Not the internal memory's (it couldn't be read, or a MAC is set in
-		# settings/network.yaml): the card's, else a generated LAN MAC
+	if [[ "$MAC" == "" ]]; then
+		# It couldn't be read: if NVRAM holds the LAN MAC in use, it stays (of-netplan
+		# keeps the internal memory's when NVRAM holds it, so one unreadable start
+		# doesn't store another and restart, then store it back). Otherwise the card's,
+		# else a generated LAN MAC.
+		[[ "$(stored_mac)" != "" ]] && [[ "$(stored_mac)" == "$(usable_mac "$LANMACFILE")" ]] && return 0
 		MAC=$(usable_mac "$WLANMACFILE")
 		if [[ "$MAC" == "" ]] || local_mac "$MAC"; then
 			MAC=$(usable_mac "$LANMACFILE")

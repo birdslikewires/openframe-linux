@@ -36,9 +36,14 @@
 ##  change, so the unit keeps its MAC whatever Wi-Fi card is fitted, and whichever system
 ##  or stick it starts: a router gives it the same address, and openbeak.net counts it once.
 ##  It's known as soon as the chip is, so nothing waits for the Wi-Fi card to decide it,
-##  and --early (below) uses it straight away, so a stick moved to another unit asks for
-##  an address with that unit's MAC from its very first frame. A MAC set in
-##  settings/network.yaml still comes first.
+##  and --early (below) sets it before the link comes up. (On a stick moved here from
+##  another unit, networkd may still set the other unit's, from last boot's configuration,
+##  until we write it again moments later.) A MAC set in settings/network.yaml still comes
+##  first.
+##
+##  If the chip can't be read one boot, but NVRAM holds the MAC it gave last time, it's the
+##  same unit (NVRAM is the unit's own), so that MAC stays: nothing changes, and nothing's
+##  stored again. mmc.last keeps the chip's MAC for that, and for telling a moved stick.
 ##
 ##  Only if the chip can't be read (or says too little to make a MAC from) does the LAN MAC
 ##  follow the WLAN card, as it did before: 02 then the card MAC's last five octets. If no
@@ -129,8 +134,8 @@ YQ="/usr/bin/yq"
 # from wifi.txt and the LAN MAC are added to it.
 DEFAULTJSON='{"network":{"version":2,"renderer":"networkd"}}'
 
-# Early mode, from udev: MAC first (while the link is down, so it's right from the
-# first frame and networkd has nothing to change), then link up. Nothing else.
+# Early mode, from udev: MAC first (while the link is down), then link up. Nothing else.
+# (networkd may still set last boot's from its configuration, until we write it again.)
 if [ "$1" = "--early" ]; then
 	MAC=""
 	[ -e $STATEDIR/lan.user ] || MAC=$(/usr/lib/openframe/mmc-id mac 2>/dev/null)
@@ -223,7 +228,8 @@ stored_mac() {
 }
 
 # The MAC made from the internal memory (see the notes at the top), lower case with colons,
-# and noted in mmc.mac; nothing (and mmc.mac gone) if the chip can't be read. The chip is
+# and noted in mmc.mac and mmc.last; nothing (and mmc.mac gone, mmc.last kept) if the chip
+# can't be read. The chip is
 # found long before we run when the system's on it; from a stick, give the MMC driver a
 # few seconds to find it.
 mmc_mac() {
@@ -235,6 +241,7 @@ mmc_mac() {
 	MAC=$(/usr/lib/openframe/mmc-id mac 2>/dev/null)
 	if is_mac "$MAC"; then
 		echo "$MAC" > $STATEDIR/mmc.mac
+		echo "$MAC" > $STATEDIR/mmc.last
 		echo "${MAC,,}"
 	else
 		rm -f $STATEDIR/mmc.mac
@@ -699,9 +706,16 @@ mkdir -p $STATEDIR
 rm -f $STATEDIR/boot.yaml
 
 # The internal memory's MAC, and last boot's (if it's the same, so is the unit)
-OLDMMC=$(cat $STATEDIR/mmc.mac 2>/dev/null)
+OLDMMC=$(cat $STATEDIR/mmc.last 2>/dev/null || cat $STATEDIR/mmc.mac 2>/dev/null)
 OLDMMC="${OLDMMC,,}"
 MMCMAC=$(mmc_mac)
+# Not read this boot, but NVRAM holds what it gave last time: the same unit, so its MAC
+# (see the notes at the top). Otherwise the card and generated-MAC rules below decide.
+if [ -z "$MMCMAC" ] && is_mac "$OLDMMC" && [ "$(stored_mac)" = "$OLDMMC" ]; then
+	MMCMAC="$OLDMMC"
+	echo "$MMCMAC" > $STATEDIR/mmc.mac
+	klog "The internal memory couldn't be read, but NVRAM holds its MAC, $MMCMAC: kept."
+fi
 
 migrate_legacy
 read_txt "$WIFITXT" W
@@ -933,15 +947,27 @@ fi
 
 # The LAN MACs this unit had before, for openbeak.net to join its old records to this one
 # (see the notes at the top): the one NVRAM holds (with a card's there, the LAN MAC made
-# from it), and the one we last settled on if this is the same unit as last boot (the same
-# internal memory, or with no record of it, not a flash stick).
+# from it), and the one we last settled on if this is the same unit as last boot. Only
+# once the internal memory says which unit this is. The list is this unit's alone: a
+# stick that has moved here from another starts it again, and a flash stick, which visits
+# unit after unit, keeps none.
 S=$(stored_mac)
-if [ -n "$S" ]; then
-	if (( (16#${S:0:2} & 2) != 0 )); then note_was "$S" "$LANMAC"; else note_was "$(from_card "$S")" "$LANMAC"; fi
+if flash_stick || { is_mac "$OLDMMC" && [ -n "$MMCMAC" ] && [ "$OLDMMC" != "$MMCMAC" ]; }; then
+	rm -f $STATEDIR/was
 fi
-if [ -n "$MMCMAC" ] && [ "${OLDLAN,,}" != "${LANMAC,,}" ] &&
-   { [ "$OLDMMC" = "$MMCMAC" ] || { [ -z "$OLDMMC" ] && ! flash_stick; }; }; then
-	note_was "$OLDLAN" "$LANMAC"
+if [ -n "$MMCMAC" ] && ! flash_stick; then
+	if [ -n "$S" ]; then
+		if (( (16#${S:0:2} & 2) != 0 )); then note_was "$S" "$LANMAC"; else note_was "$(from_card "$S")" "$LANMAC"; fi
+	fi
+	# (last boot's, when the internal memory was the same; with no record of it, as this
+	# system starts using it, only if it's plainly this unit's: the system's on the internal
+	# memory, or the MAC was made from the card here, or NVRAM holds it)
+	if [ "${OLDLAN,,}" != "${LANMAC,,}" ] && is_mac "$OLDLAN" &&
+	   { [ "$OLDMMC" = "$MMCMAC" ] ||
+	     { [ -z "$OLDMMC" ] && { [[ "$(findmnt -n -o SOURCE / 2>/dev/null)" == /dev/mmcblk* ]] ||
+	       { [ -n "$WLANMAC" ] && [ "${OLDLAN,,}" = "$(from_card "$WLANMAC")" ]; } || [ "${OLDLAN,,}" = "$S" ]; }; }; }; then
+		note_was "$OLDLAN" "$LANMAC"
+	fi
 fi
 
 # Record the MAC and where it came from straight away, even if 'netplan apply' fails

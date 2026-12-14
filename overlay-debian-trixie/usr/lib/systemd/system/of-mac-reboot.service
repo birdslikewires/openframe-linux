@@ -18,8 +18,10 @@ ExecStartPre=/bin/sh -c 'i=0; while [ $i -lt 120 ] && systemctl -q is-active of-
 # this restart, coming sooner, would use up one of the three tries before the OpenFrame says
 # it couldn't start: every unit on BirdsLikeWires firmware has it once, as its MAC is first
 # made from the internal memory. (The start that stores the MAC isn't counted: BlwMac.efi
-# runs before boot.nsh counts it.) A kernel's trial marks are left alone.
-ExecStartPre=-/bin/sh -c 'ls /boot/ofstart[1-3] /boot/ofagain[1-5] >/dev/null 2>&1 || exit 0; /usr/lib/openframe/bootrw open && { rm -f /boot/ofstart1 /boot/ofstart2 /boot/ofstart3 /boot/ofagain1 /boot/ofagain2 /boot/ofagain3 /boot/ofagain4 /boot/ofagain5; sync; /usr/lib/openframe/bootrw close; }'
+# runs before boot.nsh counts it.) Likewise a new kernel's tries (oftried1-2), when it's the
+# one running (not ofkernel=prev): it came up, so the restart doesn't count against it. Its
+# trial (oftrial) stays, for of-kernel-check to end once it has been up a minute and a half.
+ExecStartPre=-/bin/sh -c 'T=""; grep -qw ofkernel=prev /proc/cmdline || T="oftried1 oftried2"; F=""; for f in ofstart1 ofstart2 ofstart3 ofagain1 ofagain2 ofagain3 ofagain4 ofagain5 $T; do [ -e /boot/$f ] && F="$F /boot/$f"; done; [ -n "$F" ] || exit 0; /usr/lib/openframe/bootrw open && { rm -f $F; sync; /usr/lib/openframe/bootrw close; }'
 # of-mac-gate keeps the boot splash up, so plymouthd still has /var/log/boot.log open (a
 # tmpfs here), and shutdown would fail to unmount /var/log. Quit it, keeping the picture
 # on screen until the reboot splash takes over. Nothing if Plymouth isn't running.
