@@ -8,6 +8,8 @@
 #   name.txt       The OpenFrame's name on your network.
 #   interface.txt  The touch screen: the app to open at start, the clock, screensaver
 #                  and screen off.
+#   services.txt   Services from the Shop, such as a music server: whether each runs,
+#                  and its own settings.
 #   backlight.txt  How automatic brightness follows the room.
 #   audio.txt      Where the sound goes (a USB DAC, say).
 #   updates.txt    When the OpenFrame installs its updates, and whether it does so by itself.

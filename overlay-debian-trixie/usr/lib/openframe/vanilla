@@ -1,5 +1,5 @@
 #!/bin/bash
-## vanilla v26.12.1 (8th December 2026)
+## vanilla v26.12.2 (14th December 2026)
 ##  'of-settings vanilla': makes this OpenFrame plain Debian, with a text console, keeping what
 ##  makes the hardware work and nothing else of ours. For people who'd rather have the OpenFrame
 ##  as a small Linux computer of their own than the touch screen system.
@@ -36,7 +36,7 @@ LOG=/var/lib/openframe-scripts/vanilla.log
 PING=/opt/sprite/libexec/sprite-ping
 SETTINGS=/boot/settings
 GRUBCFG=/boot/grub.cfg
-GONE_SETTINGS="interface.txt updates.txt shares.txt flash.txt sprite.txt"
+GONE_SETTINGS="interface.txt services.txt updates.txt shares.txt flash.txt sprite.txt"
 SELF=$(readlink -f "$0")
 
 say() { echo "vanilla: $*"; }
@@ -220,7 +220,7 @@ if [ -d "$SETTINGS" ] && ! /usr/lib/openframe/bootrw open; then
 elif [ -d "$SETTINGS" ]; then
 	for f in $GONE_SETTINGS; do rm -f "$SETTINGS/$f" "$SETTINGS/._$f"; done
 	if [ -f "$SETTINGS/README.txt" ]; then
-		awk '/^#   (interface|updates|shares|flash)\.txt / { skip = 1; next }
+		awk '/^#   (interface|services|updates|shares|flash)\.txt / { skip = 1; next }
 			skip && /^#                 / { next }
 			{ skip = 0; sub(/; most can be changed in Settings on the screen too\./, "."); print }' \
 			"$SETTINGS/README.txt" > "$SETTINGS/README.txt.new" && sync &&

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## of-reset v26.12.1 (12th December 2026)
+## of-reset v26.12.2 (14th December 2026)
 ##  Erases an OpenFrame for its next owner, back to how its image left it, then restarts it.
 ##    of-reset --yes        do it (Sprite's About tab: "Erase everything", asked twice)
 ##    of-reset --dry-run    say what it would do, and do nothing
@@ -36,6 +36,8 @@ SETTINGS="/boot/settings"
 # the interface's settings, from its package (sprite.txt, before openframe-sprite 26.11.123)
 UITEMPLATE="/opt/sprite/share/sprite/interface.txt"
 [ -r "$UITEMPLATE" ] || UITEMPLATE="/opt/sprite/share/sprite/sprite.txt"
+# and its services' settings (from openframe-sprite 26.12.86: before, there's none, and the interface makes it when it's needed)
+SVCTEMPLATE="/opt/sprite/share/sprite/services.txt"
 PERSON="of"
 
 case "${1:-}" in
@@ -114,6 +116,7 @@ if [ -d "$SETTINGS" ] && [ -d "$TEMPLATES" ]; then
 	cp "$TEMPLATES"/*.txt "$NEW/"
 	rm -f "$NEW/sprite.txt" # (an older openframe-scripts' template, by the old name)
 	[ -r "$UITEMPLATE" ] && cp "$UITEMPLATE" "$NEW/interface.txt"
+	[ -r "$SVCTEMPLATE" ] && cp "$SVCTEMPLATE" "$NEW/services.txt"
 	if [ -n "$CAL" ] && [ -e "$NEW/interface.txt" ]; then
 		sed -i "s/^calibration=.*/calibration=$CAL/" "$NEW/interface.txt"
 		grep -q '^calibration=' "$NEW/interface.txt" || echo "calibration=$CAL" >> "$NEW/interface.txt"
