@@ -109,6 +109,11 @@ jobs:
       - name: Test the test unit setting
         run: bash tests/test_test_settings.sh
 
+      # mmc-id, the unit's LAN MAC made from its internal memory, against made-up chips in a
+      # made-up /sys: .131's, an OpenFrame 2's, an SD card beside it, and chips that don't say enough.
+      - name: Test the MAC from the internal memory
+        run: bash tests/test_mmc_id.sh
+
       # ci/apt-suite.sh, which every publish and promote here uses: a publish reaches test
       # units only, promote reaches everyone.
       - name: Test the testing and released suites

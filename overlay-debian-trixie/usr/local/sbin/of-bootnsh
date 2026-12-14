@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## of-bootnsh v26.12.2 (13th December 2026)
+## of-bootnsh v26.12.3 (14th December 2026)
 ##  Writes boot.nsh, the script the firmware's EFI shell runs at power-on, and
 ##  startup.nsh, which runs it.
 ##
@@ -53,11 +53,12 @@
 ##  drivers built in instead, and keeps usb-storage's delay. Otherwise, or after
 ##  'of-settings initrd enable', the initrd is used as before.
 ##
-##  On BirdsLikeWires firmware the unit's MAC is kept in NVRAM: the WLAN card's
-##  (/var/lib/of-netplan/wlan.mac), or with no card the LAN MAC of-netplan generated
-##  (lan.mac). On every boot the firmware gives the network chip the LAN MAC (made
-##  from the card's as of-netplan makes it, or the generated one), so any OS started
-##  on this unit sees it, and makes the SMBIOS UUID from the stored MAC
+##  On BirdsLikeWires firmware the unit's MAC is kept in NVRAM: the LAN MAC of-netplan
+##  made from the internal memory (/var/lib/of-netplan/mmc.mac, when it's lan.mac);
+##  failing that the WLAN card's (wlan.mac), or with no card the LAN MAC of-netplan
+##  generated (lan.mac). On every boot the firmware gives the network chip the LAN MAC
+##  (the stored one as it is, or made from the card's as of-netplan makes it), so any
+##  OS started on this unit sees it, and makes the SMBIOS UUID from the stored MAC
 ##  (00000000-0000-8000-8000-<MAC>), plus for a card the system's serial number. A
 ##  LAN MAC set in settings/network.yaml stays Linux's business. Linux can't write NVRAM
 ##  (the kernel has no efivarfs), so BlwMac.efi, run from boot.nsh, stores it; and
@@ -161,6 +162,7 @@ MMCIMAGE=0
 ROOTDIR=$(cd "$(dirname "$0")/../../.." 2>/dev/null && pwd)
 LIBDIR="${ROOTDIR%/}/usr/lib/openframe"
 LANMACFILE="/var/lib/of-netplan/lan.mac"
+MMCMACFILE="/var/lib/of-netplan/mmc.mac"
 WLANMACFILE="/var/lib/of-netplan/wlan.mac"
 MACEFI="$LIBDIR/BlwMac.efi"
 MMCFIXEFI="$LIBDIR/BlwMmcFix.efi"
@@ -259,8 +261,10 @@ fw_vendor() {
 }
 
 # The BlwMac.efi line for boot.nsh (no volume: the script's own), or
-# nothing. They carry the WLAN card's MAC if it's the card's own (burned-in)
-# address: the firmware makes the LAN MAC, serial number and UUID from it. Failing
+# nothing. They carry the LAN MAC when of-netplan made it from the internal memory: the
+# firmware uses it as it is, and for a UUID. Otherwise the WLAN card's MAC if it's the
+# card's own (burned-in) address: the firmware makes the LAN MAC, serial number and UUID
+# from it. Failing
 # that, the LAN MAC if it was generated (no card): the firmware uses it as it is,
 # and for a UUID. Anything else (a typed-in LAN MAC with no card) isn't passed on,
 # since the firmware would take it for a card's. (install_efi puts BlwMac.efi
@@ -280,10 +284,15 @@ mac_lines() {
 	fi
 	[[ "$VENDOR" == "BirdsLikeWires" ]] || return 0
 	[ -f "$MACEFI" ] || return 0
-	MAC=$(usable_mac "$WLANMACFILE")
-	if [[ "$MAC" == "" ]] || local_mac "$MAC"; then
-		MAC=$(usable_mac "$LANMACFILE")
-		[[ "$MAC" != "" ]] && local_mac "$MAC" || return 0
+	MAC=$(usable_mac "$MMCMACFILE")
+	if [[ "$MAC" == "" ]] || [[ "$MAC" != "$(usable_mac "$LANMACFILE")" ]]; then
+		# Not the internal memory's (it couldn't be read, or a MAC is set in
+		# settings/network.yaml): the card's, else a generated LAN MAC
+		MAC=$(usable_mac "$WLANMACFILE")
+		if [[ "$MAC" == "" ]] || local_mac "$MAC"; then
+			MAC=$(usable_mac "$LANMACFILE")
+			[[ "$MAC" != "" ]] && local_mac "$MAC" || return 0
+		fi
 	fi
 	[[ "$(stored_mac)" == "$MAC" ]] && return 0	# NVRAM holds it already
 	printf 'BlwMac.efi %s\n' "$MAC"
@@ -443,7 +452,9 @@ install_bootnsh() {
 	STORE=0
 	if [[ "$NEW" != "" ]] && [[ "$NEW" != "$OLD" ]]; then
 		read -r _ MAC <<< "$NEW"
-		if local_mac "$MAC"; then
+		if [[ "$MAC" == "$(usable_mac "$MMCMACFILE")" ]]; then
+			SAYS="LAN MAC $MAC, from the internal memory (no serial number)"
+		elif local_mac "$MAC"; then
 			SAYS="generated LAN MAC $MAC (no serial number)"
 		else
 			SAYS="WLAN card MAC $MAC (LAN MAC 02:${MAC:3}, serial number $(tr -d : <<< "${MAC^^}"))"

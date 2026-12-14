@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## of-netplan v26.11.17 (22nd November 2026)
+## of-netplan v26.12.1 (14th December 2026)
 ##  Manages the network configuration and MAC addresses on OpenFrame devices.
 ##
 ##  The settings are in the settings folder on the boot volume (OF-BOOT/settings,
@@ -30,16 +30,35 @@
 ##  the template with only the Wi-Fi name and password filled in, becomes wifi.txt;
 ##  anything else becomes settings/network.yaml, less a MAC we wrote into it.
 ##
-##  The LAN MAC follows the WLAN card: 02 then the card MAC's last five octets.
-##  If no WLAN interface is available, we generate a MAC for the LAN interface, once.
+##  The LAN MAC comes from the internal memory, the MMC chip soldered to the board
+##  (/usr/lib/openframe/mmc-id): 02, the chip maker's id, the year and month it was made,
+##  then the last six digits of its serial number. Every OpenFrame has one, and it can't
+##  change, so the unit keeps its MAC whatever Wi-Fi card is fitted, and whichever system
+##  or stick it starts: a router gives it the same address, and openbeak.net counts it once.
+##  It's known as soon as the chip is, so nothing waits for the Wi-Fi card to decide it,
+##  and --early (below) uses it straight away, so a stick moved to another unit asks for
+##  an address with that unit's MAC from its very first frame. A MAC set in
+##  settings/network.yaml still comes first.
+##
+##  Only if the chip can't be read (or says too little to make a MAC from) does the LAN MAC
+##  follow the WLAN card, as it did before: 02 then the card MAC's last five octets. If no
+##  WLAN interface is available, we generate a MAC for the LAN interface, once.
 ##  So we do if the card has no burned-in address of its own (a locally administered
-##  one may be random and change every boot).
+##  one may be random and change every boot). The rest of these notes on cards and
+##  generated MACs are about that fallback.
 ##
 ##  State files in /var/lib/of-netplan:
 ##    lan.mac   the LAN MAC we last settled on
 ##    lan.user  there if that MAC was set in settings/network.yaml
 ##    wlan.mac  the WLAN card's MAC when we last saw one, or 'none' if we haven't
-##              and generated the LAN MAC
+##              (and, without the internal memory's, generated the LAN MAC)
+##    mmc.mac   the MAC made from the internal memory, when it could be read: of-bootnsh
+##              has NVRAM keep the LAN MAC as it is when it's this one
+##    was       the LAN MACs this unit had before, one a line, the latest last (four at
+##              most): sprite's ping sends them, so openbeak.net can join this unit's old
+##              records to its new one. Only this unit's: the one NVRAM held, and the one
+##              we last settled on if the internal memory is the same as last boot's (a
+##              stick moved from another unit had that unit's)
 ##    wifi.txt, ethernet.txt, user.yaml, live.yaml, issue.note  the settings we last used, the
 ##              config we wrote from them, and anything the login prompt must say
 ##  A LAN MAC that is 02 then wlan.mac's last five octets was made from that card.
@@ -51,8 +70,8 @@
 ##  card again.
 ##
 ##  On BirdsLikeWires firmware the unit's MAC is kept in NVRAM (of-bootnsh has
-##  BlwMac.efi store it when it isn't there): the card's own, or with no card the
-##  generated LAN MAC. The firmware applies the LAN MAC before any OS starts, and
+##  BlwMac.efi store it when it isn't there): the internal memory's; failing that the
+##  card's own, or with no card the generated LAN MAC. The firmware applies the LAN MAC before any OS starts, and
 ##  makes the system's UUID from it (00000000-0000-8000-8000-<MAC>), plus for a card
 ##  its serial number. A generated LAN MAC then belongs to the unit, not this stick:
 ##  with no card, if NVRAM holds a generated MAC (02...), that is the LAN MAC, so any
@@ -76,7 +95,9 @@
 ##  daemon-reload and a second DHCP exchange on every boot.
 ##
 ##  'of-netplan --early' is run by udev (70-of-eth0-up.rules) as soon as eth0
-##  appears. It sets the LAN MAC we settled on last boot and brings the link up,
+##  appears. It sets the internal memory's MAC (if the chip is there yet, and no MAC is
+##  set in settings/network.yaml), else the LAN MAC we settled on last boot, and brings
+##  the link up,
 ##  so the PHY's ~2 s of autonegotiation is done before networkd starts rather
 ##  than after it.
 
@@ -111,7 +132,9 @@ DEFAULTJSON='{"network":{"version":2,"renderer":"networkd"}}'
 # Early mode, from udev: MAC first (while the link is down, so it's right from the
 # first frame and networkd has nothing to change), then link up. Nothing else.
 if [ "$1" = "--early" ]; then
-	MAC=$(cat $STATEDIR/lan.mac 2>/dev/null)
+	MAC=""
+	[ -e $STATEDIR/lan.user ] || MAC=$(/usr/lib/openframe/mmc-id mac 2>/dev/null)
+	[ -n "$MAC" ] || MAC=$(cat $STATEDIR/lan.mac 2>/dev/null)
 	if [[ "$MAC" =~ ^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$ ]]; then
 		ip link set dev $LAN address "$MAC"
 	fi
@@ -199,6 +222,45 @@ stored_mac() {
 	sed -E 's/(..)(..)(..)(..)(..)(..)/\1:\2:\3:\4:\5:\6/' <<< "${BASH_REMATCH[1]}"
 }
 
+# The MAC made from the internal memory (see the notes at the top), lower case with colons,
+# and noted in mmc.mac; nothing (and mmc.mac gone) if the chip can't be read. The chip is
+# found long before we run when the system's on it; from a stick, give the MMC driver a
+# few seconds to find it.
+mmc_mac() {
+	local COUNT=0 MAC
+	while [ $COUNT -lt 15 ] && ! compgen -G "/sys/bus/mmc/devices/*" >/dev/null; do
+		COUNT=$((COUNT+1))
+		sleep 0.2
+	done
+	MAC=$(/usr/lib/openframe/mmc-id mac 2>/dev/null)
+	if is_mac "$MAC"; then
+		echo "$MAC" > $STATEDIR/mmc.mac
+		echo "${MAC,,}"
+	else
+		rm -f $STATEDIR/mmc.mac
+	fi
+}
+
+# True on a flash stick (as of-bootnsh tells): flash=yes or again in settings/flash.txt,
+# and running from a stick rather than the internal memory. It visits unit after unit, so
+# the MAC it had last isn't this unit's.
+flash_stick() {
+	local F
+	[[ "$(findmnt -n -o SOURCE / 2>/dev/null)" == /dev/mmcblk* ]] && return 1
+	F=$(sed -n 's/^[[:space:]]*flash[[:space:]]*=//Ip' /boot/settings/flash.txt 2>/dev/null |
+		tr -d '\r"'"'"' \t' | tr 'A-Z' 'a-z' | tail -1)
+	[ "$F" = "yes" ] || [ "$F" = "again" ]
+}
+
+# Adds LAN MAC $1 to the ones this unit had before (was), unless it's there already or is
+# the LAN MAC now ($2): the latest last, four at most.
+note_was() {
+	local M="${1,,}"
+	is_mac "$M" && [ "$M" != "${2,,}" ] || return 0
+	grep -qxF "$M" $STATEDIR/was 2>/dev/null && return 0
+	{ cat $STATEDIR/was 2>/dev/null; echo "$M"; } | tail -n 4 > $STATEDIR/was.new && mv -f $STATEDIR/was.new $STATEDIR/was
+}
+
 # With no card, on BirdsLikeWires firmware: sets NOCARDLAN to the LAN MAC this unit
 # should have (see the notes at the top), given the LAN MAC now ($1): the generated one
 # NVRAM holds; or the one generated for this unit and waiting to be stored, if that's
@@ -238,6 +300,7 @@ card_made() {
 # new one.
 mac_ours() {
 	local M="${1,,}" L W S
+	[ -n "$MMCMAC" ] && [ "$M" = "$MMCMAC" ] && return 0
 	L=$(cat $STATEDIR/lan.mac 2>/dev/null)
 	W=$(cat $STATEDIR/wlan.mac 2>/dev/null)
 	if [ "$M" = "${L,,}" ] && { [ "$W" = "none" ] || card_made "$M" "$W"; }; then
@@ -635,6 +698,11 @@ mkdir -p $STATEDIR
 # Left by versions before the settings folder.
 rm -f $STATEDIR/boot.yaml
 
+# The internal memory's MAC, and last boot's (if it's the same, so is the unit)
+OLDMMC=$(cat $STATEDIR/mmc.mac 2>/dev/null)
+OLDMMC="${OLDMMC,,}"
+MMCMAC=$(mmc_mac)
+
 migrate_legacy
 read_txt "$WIFITXT" W
 read_txt "$ETHTXT" E
@@ -662,13 +730,24 @@ if [ -s $STATEDIR/lan.mac ] && unchanged "$WIFITXT" wifi.txt && unchanged "$ETHT
 		kick_dhcp
 		exit 0
 	fi
-	# No card noted last boot ('none', or no wlan.mac), on BirdsLikeWires firmware, and
+	# The LAN MAC is the internal memory's, as it was last boot, and NVRAM holds it (or
+	# this isn't BirdsLikeWires firmware, which has none): settled, whatever card turns up
+	# in the wait below (that's only noted, and the Wi-Fi config checked). So let
+	# of-mac-gate go now, rather than hold the splash, login prompt and UI through the wait.
+	# (One that isn't the internal memory's, from a system before it was used, or on a
+	# stick moved here from another unit, is changed to it below. One NVRAM doesn't hold
+	# yet is stored by a reboot, held behind the gate.)
+	if [ -n "$MMCMAC" ] && [ "$MMCMAC" = "${LANMAC,,}" ] && { [ "$(stored_mac)" = "$MMCMAC" ] ||
+	   [[ "$(cat /sys/class/dmi/id/bios_vendor 2>/dev/null)" != "BirdsLikeWires" ]]; }; then
+		release_gate
+	# Without the internal memory's: no card noted last boot ('none', or no wlan.mac), on
+	# BirdsLikeWires firmware, and
 	# NVRAM already holds this LAN MAC (so it's generated, this unit's: with a card NVRAM
 	# holds the card's own 00 MAC, never the LAN's 02 one): unless a card turns up in the
 	# wait below, nothing needs storing. So let of-mac-gate go now, rather than hold the
 	# splash, login prompt and UI through the wait on every boot. A card fitted since
 	# (the unit has been opened) still gets its MAC stored, by a reboot once the UI is up.
-	if ! is_mac "$OLDWLAN" && is_mac "$LANMAC" && [ "$(stored_mac)" = "${LANMAC,,}" ] &&
+	elif [ -z "$MMCMAC" ] && ! is_mac "$OLDWLAN" && is_mac "$LANMAC" && [ "$(stored_mac)" = "${LANMAC,,}" ] &&
 	   [[ "$(cat /sys/class/dmi/id/bios_vendor 2>/dev/null)" == "BirdsLikeWires" ]]; then
 		release_gate
 	# Likewise on other firmware, when last boot found no card ('none'): the LAN MAC is the
@@ -676,20 +755,28 @@ if [ -s $STATEDIR/lan.mac ] && unchanged "$WIFITXT" wifi.txt && unchanged "$ETHT
 	# card turns up in the wait below, and the address networkd has is this boot's. (A card
 	# that does turn up changes the MAC, and the address, after the prompt has shown: as
 	# rare as fitting one.)
-	elif [ "$OLDWLAN" = "none" ] && is_mac "$LANMAC" &&
+	elif [ -z "$MMCMAC" ] && [ "$OLDWLAN" = "none" ] && is_mac "$LANMAC" &&
 	     [[ "$(cat /sys/class/dmi/id/bios_vendor 2>/dev/null)" != "BirdsLikeWires" ]]; then
 		release_gate
 	fi
 	# The WLAN adapter may not have appeared yet. Give it up to 8 seconds; the
 	# OpenFrame 2 has none, and its file is still written sooner than before.
-	WLANMAC=$(card_mac 8)
-	[ -n "$WLANMAC" ] || nocard_lan "$LANMAC"
-	if [ -z "$WLANMAC" ] && [ -z "$NOCARDLAN" ] && card_made "$LANMAC" "$OLDWLAN"; then
+	# (Not when the LAN MAC is to become the internal memory's: below decides that.)
+	if [ -n "$MMCMAC" ] && [ "$MMCMAC" != "${LANMAC,,}" ]; then
+		WLANMAC=""
+	else
+		WLANMAC=$(card_mac 8)
+	fi
+	[ -n "$WLANMAC" ] || [ -n "$MMCMAC" ] || nocard_lan "$LANMAC"
+	if [ -n "$MMCMAC" ] && [ "$MMCMAC" != "${LANMAC,,}" ]; then
+		# Not the internal memory's: carry on below and make it so.
+		:
+	elif [ -z "$MMCMAC" ] && [ -z "$WLANMAC" ] && [ -z "$NOCARDLAN" ] && card_made "$LANMAC" "$OLDWLAN"; then
 		# No card, no NVRAM to ask, and a LAN MAC made from a card: carry on below, which
 		# waits the full WLANTIMEOUT for the card before giving its MAC up.
 		:
-	elif card_changed "$WLANMAC" "$OLDWLAN" "$LANMAC" ||
-	   { [ -n "$NOCARDLAN" ] && [ "$NOCARDLAN" != "${LANMAC,,}" ]; }; then
+	elif [ -z "$MMCMAC" ] && { card_changed "$WLANMAC" "$OLDWLAN" "$LANMAC" ||
+	   { [ -n "$NOCARDLAN" ] && [ "$NOCARDLAN" != "${LANMAC,,}" ]; }; }; then
 		# A different card (or a first one), or no card and this unit's LAN MAC is
 		# another: carry on below and make the LAN MAC again.
 		CARDCHECKED=1
@@ -756,6 +843,22 @@ if [ -n "$USERMAC" ]; then
 	[ -n "$CARDCHECKED" ] || WLANMAC=$(card_mac 0)
 	if [ -n "$WLANMAC" ]; then NEWWLAN="$WLANMAC"; elif ! is_mac "$OLDWLAN"; then NEWWLAN=""; fi
 	echo "Hardware address $USERMAC for $LAN is set in settings/network.yaml; leaving it alone."
+
+elif [ -n "$MMCMAC" ]; then
+
+	# The internal memory's (see the notes at the top). The card is only noted: waited for
+	# if we've seen one, or Wi-Fi is set up, so a slow one isn't left out of the config;
+	# otherwise just looked for, so an OpenFrame 2 isn't held up.
+	LANMAC="$MMCMAC"
+	if [ -z "$CARDCHECKED" ]; then
+		if is_mac "$OLDWLAN" || [ -n "$WIFIUSE" ]; then WLANMAC=$(card_mac $WLANTIMEOUT); else WLANMAC=$(card_mac 0); fi
+	fi
+	NEWWLAN="${WLANMAC:-none}"
+	if [ "${OLDLAN,,}" != "$LANMAC" ]; then
+		klog "$LAN MAC is now $LANMAC, from the internal memory${OLDLAN:+ (was ${OLDLAN,,})}."
+	else
+		echo "Hardware address $LANMAC for $LAN is the internal memory's."
+	fi
 
 elif ! is_mac "$OLDLAN" || [ -e $STATEDIR/lan.user ]; then
 
@@ -826,6 +929,19 @@ fi
 if [ -n "$WIFIUSE" ] && [ ! -e /sys/class/net/$WLAN ]; then
 	WIFIUSE=""
 	echo "Wi-Fi is set in wifi.txt, but there's no $WLAN, so it isn't set up."
+fi
+
+# The LAN MACs this unit had before, for openbeak.net to join its old records to this one
+# (see the notes at the top): the one NVRAM holds (with a card's there, the LAN MAC made
+# from it), and the one we last settled on if this is the same unit as last boot (the same
+# internal memory, or with no record of it, not a flash stick).
+S=$(stored_mac)
+if [ -n "$S" ]; then
+	if (( (16#${S:0:2} & 2) != 0 )); then note_was "$S" "$LANMAC"; else note_was "$(from_card "$S")" "$LANMAC"; fi
+fi
+if [ -n "$MMCMAC" ] && [ "${OLDLAN,,}" != "${LANMAC,,}" ] &&
+   { [ "$OLDMMC" = "$MMCMAC" ] || { [ -z "$OLDMMC" ] && ! flash_stick; }; }; then
+	note_was "$OLDLAN" "$LANMAC"
 fi
 
 # Record the MAC and where it came from straight away, even if 'netplan apply' fails

@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+
+## mmc-id v26.12.1 (14th December 2026)
+##  What can't change about this OpenFrame: its internal memory, the MMC chip soldered to
+##  the board (1 GB on an OpenFrame 1, 2 GB on an OpenFrame 2). A Wi-Fi card can be swapped,
+##  and any system or stick started on it, but the chip stays. Prints, as key=value lines:
+##    mac    the unit's LAN MAC, made from the chip (below)
+##    maker  the chip maker's id, two hex digits (13 Micron, 15 Samsung, 45 SanDisk, 90 Hynix)
+##    name   the chip's product name, as it gives it (some give none)
+##    date   the month it was made, MM/YYYY
+##    size   its size in MB
+##  'mmc-id mac' prints only the MAC. Nothing, and exit 1, if there's no such chip, or it
+##  doesn't say enough to make a MAC from: no maker, no date, or a serial number of all
+##  zeros or all ones. Callers then fall back to what they did before.
+##
+##  The MAC is 02 (made up by us, not a maker's: the locally administered bit), then the
+##  maker's id, then the year since 2000 and the month (a hex digit each: July 2009 is 97,
+##  December 2008 is 8c), then the last six hex digits of the chip's serial number. So
+##  02:13:97:a9:c3:f3 is a Micron chip made in July 2009, serial ending a9c3f3. Two units
+##  could only share it with chips from the same maker, made the same month, whose serial
+##  numbers end the same six digits.
+##
+##  The chip is the one on the MMC bus that says it's an MMC (type MMC): a USB card reader
+##  isn't on that bus, and an SD card says SD. Read from sysfs, so it works as any user.
+##  OF_SYS, for the tests: another /sys.
+
+SYS="${OF_SYS:-/sys}"
+
+DEV=""
+for D in "$SYS"/bus/mmc/devices/*; do
+	[ "$(cat "$D/type" 2>/dev/null)" = "MMC" ] && { DEV="$D"; break; }
+done
+[ -n "$DEV" ] || exit 1
+
+MANF=$(cat "$DEV/manfid" 2>/dev/null)
+SERIAL=$(cat "$DEV/serial" 2>/dev/null)
+DATE=$(cat "$DEV/date" 2>/dev/null)
+NAME=$(tr -cd '[:print:]' < "$DEV/name" 2>/dev/null | sed 's/^ *//; s/ *$//')
+[[ "$MANF" =~ ^0x[0-9a-fA-F]+$ ]] && [[ "$SERIAL" =~ ^0x[0-9a-fA-F]+$ ]] || exit 1
+[[ "$DATE" =~ ^([0-9]{2})/([0-9]{4})$ ]] || exit 1
+MONTH=$((10#${BASH_REMATCH[1]}))
+YEAR=$((10#${BASH_REMATCH[2]}))
+(( MONTH >= 1 && MONTH <= 12 )) || exit 1
+MANF=$(( MANF & 0xff ))
+SERIAL=$(( SERIAL & 0xffffffff ))
+(( MANF != 0 && SERIAL != 0 && SERIAL != 0xffffffff )) || exit 1
+
+MAC=$(printf '02:%02x:%x%x:%02x:%02x:%02x' "$MANF" $(( (YEAR - 2000) & 15 )) "$MONTH" \
+	$(( (SERIAL >> 16) & 255 )) $(( (SERIAL >> 8) & 255 )) $(( SERIAL & 255 )))
+
+if [ "${1:-}" = "mac" ]; then
+	echo "$MAC"
+	exit 0
+fi
+
+SIZE=""
+for B in "$DEV"/block/*/size; do
+	[ -r "$B" ] && SIZE=$(( $(cat "$B") / 2048 )) && break
+done
+printf 'mac=%s\nmaker=%02x\nname=%s\ndate=%s\nsize=%s\n' "$MAC" "$MANF" "$NAME" "$(printf '%02d/%04d' "$MONTH" "$YEAR")" "$SIZE"
