@@ -229,7 +229,7 @@ Architecture: all
 Section: admin
 Priority: optional
 Maintainer: OpenFrame <andy@dvsn.net>
-Depends: bash, dosfstools, e2fsprogs, yq, openframe-resampler, dbus-broker, hostapd, iw
+Depends: bash, dosfstools, e2fsprogs, yq, openframe-resampler, dbus-broker, hostapd, iw, python3
 Description: OpenFrame management scripts
  Scripts for managing OpenFrame devices: booting, power cuts, the screen, sound, the
  network and the settings folder on OF-BOOT.

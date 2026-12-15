@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## accesspoint v26.12.1 (15th December 2026)
+## accesspoint v26.12.2 (15th December 2026)
 ##  Shares the wired network over Wi-Fi: the OpenFrame becomes a Wi-Fi access point for the
 ##  network its Ethernet cable is on, so a phone or laptop where there's no Wi-Fi (a shed, say,
 ##  with a cable out to it) joins the home network itself. The router hands out its address,
@@ -15,7 +15,7 @@
 ##
 ##  Only WPA2 with a password (8 to 63 characters), CCMP alone: never an open network, which
 ##  would let anyone in range onto the owner's network. Only the OpenFrame 1's own Wi-Fi card
-##  for now, the Ralink on its internal USB port, which works well as an access point
+##  for now, the Ralink RT2770 on its internal USB port, which works well as an access point
 ##  (capable, below). Channels 1, 6 and 11 only, which every country allows, so no country
 ##  needs setting: the one with least around it, unless channel= names one.
 ##
@@ -29,6 +29,9 @@
 ##
 ##  accesspoint status    for Settings: state= (off, nocard, nocable, starting, on, failed),
 ##                        name=, channel= and clients= (devices joined), then nothing more
+##  accesspoint devices   for Settings: a line for each device joined, device= then its MAC,
+##                        address, name, signal (dBm) and seconds joined, tab-separated (the
+##                        address and name as accesspoint-devices heard them, if it has)
 ##  accesspoint capable   true if this OpenFrame's Wi-Fi card can be an access point
 
 STATEDIR="/var/lib/of-netplan"
@@ -39,15 +42,16 @@ LAN="eth0"
 WLAN="wlan0"
 BRIDGE="br0"
 
-# The OpenFrame 1's Wi-Fi card, the Ralink (rt2800usb) on its internal USB port, 2-5. Never
-# an OpenFrame 2's (its own card, brcmsmac, isn't one we offer this on), nor a USB stick.
+# The OpenFrame 1's Wi-Fi card, the Ralink RT2770 (148f:2770, rt2800usb) on its internal USB
+# port, 2-5: the one card it's been tried on. Never another, a Ralink of another model included,
+# nor an OpenFrame 2's (its own card, brcmsmac), nor a USB stick.
 capable() {
 	local dev
 	[ "$(cat /sys/class/dmi/id/product_name 2>/dev/null)" = "OpenFrame 2" ] && return 1
 	[ -e /sys/class/net/$WLAN/device ] || return 1
 	[ "$(basename "$(readlink -f /sys/class/net/$WLAN/device/driver)")" = rt2800usb ] || return 1
 	dev=$(readlink -f /sys/class/net/$WLAN/device/..)
-	[ "${dev##*/}" = 2-5 ] && [ "$(cat "$dev/idVendor" 2>/dev/null)" = 148f ]
+	[ "${dev##*/}" = 2-5 ] && [ "$(cat "$dev/idVendor" 2>/dev/null)" = 148f ] && [ "$(cat "$dev/idProduct" 2>/dev/null)" = 2770 ]
 }
 
 # A value from $CONF (name, password, channel): each line key=value, as of-netplan wrote it.
@@ -85,6 +89,19 @@ pick_channel() {
 # (-v: od otherwise writes a repeated row of 16 bytes as *, as in a 32-byte name of two halves alike)
 hex() { printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n'; }
 
+# What hostapd may tell devices the card does (it won't start with more than the card says): the
+# short guard interval, and receiving STBC on as many streams as it has.
+ht_capab() {
+	local info caps=""
+	info=$(iw phy "$(cat /sys/class/net/$WLAN/phy80211/name 2>/dev/null)" info 2>/dev/null)
+	grep -q 'RX HT20 SGI' <<< "$info" && caps+="[SHORT-GI-20]"
+	if grep -q 'RX STBC 3-streams' <<< "$info"; then caps+="[RX-STBC123]"
+	elif grep -q 'RX STBC 2-streams' <<< "$info"; then caps+="[RX-STBC12]"
+	elif grep -q 'RX STBC 1-stream' <<< "$info"; then caps+="[RX-STBC1]"
+	fi
+	echo "$caps"
+}
+
 write_hostapd() {
 	local name pass ch
 	name=$(conf_get name)
@@ -104,7 +121,7 @@ write_hostapd() {
 		multicast_to_unicast=1
 		channel=$ch
 		ieee80211n=1
-		ht_capab=[SHORT-GI-20][RX-STBC12]
+		ht_capab=$(ht_capab)
 		wmm_enabled=1
 		logger_syslog=0
 		auth_algs=1
@@ -127,6 +144,14 @@ stop_hostapd() {
 	ip link set dev $WLAN down 2>/dev/null
 }
 
+# What the devices joined say about themselves (their addresses and names): started again if it's stopped
+watcher() {
+	[ -n "$DPID" ] && kill -0 "$DPID" 2>/dev/null && return 0
+	[ -n "$DPID" ] && echo "accesspoint-devices stopped: starting it again."
+	/usr/lib/openframe/accesspoint-devices &
+	DPID=$!
+}
+
 run() {
 	local name pass ch fails=() now
 	# (systemd makes $RUN, readable by all for the state that Sprite's status bar shows, and takes
@@ -141,7 +166,10 @@ run() {
 		exit 1
 	fi
 	HPID=""
-	trap 'stop_hostapd; rm -f "$RUN/state" "$RUN/channel" "$RUN/hostapd.conf"; exit 0' TERM INT
+	# what the devices joined say about themselves: their addresses and names
+	DPID=""
+	watcher
+	trap 'stop_hostapd; kill "$DPID" 2>/dev/null; rm -f "$RUN/state" "$RUN/channel" "$RUN/hostapd.conf" "$RUN/devices"; exit 0' TERM INT
 	while :; do
 		# The card: the OpenFrame 1's own, which may turn up a little after us
 		if ! capable; then
@@ -166,6 +194,7 @@ run() {
 		HPID=$!
 		# While it runs: on once it says it's enabled; stopped if the cable comes out
 		while kill -0 "$HPID" 2>/dev/null; do
+			watcher
 			if ! carrier; then
 				echo "The Ethernet cable is out: not sharing until it's back."
 				stop_hostapd
@@ -217,6 +246,17 @@ status() {
 	echo "clients=$n"
 }
 
+devices() {
+	[ "$(cat "$RUN/state" 2>/dev/null)" = on ] || return 0
+	hostapd_cli -p "$CTRL" -i $WLAN all_sta 2>/dev/null | awk -F= -v seen="$RUN/devices" '
+		function out() { printf "device=%s\t%s\t%s\t%s\t%s\n", m, ip[m], nm[m], sig, t }
+		BEGIN { while ((getline l < seen) > 0) { split(l, p, "\t"); ip[p[1]] = p[2]; nm[p[1]] = p[3] } }
+		length($0) == 17 && $0 ~ /^[0-9a-f:]+$/ { if (m != "") out(); m = $0; sig = ""; t = ""; next }
+		$1 == "signal" { sig = $2 }
+		$1 == "connected_time" { t = $2 }
+		END { if (m != "") out() }'
+}
+
 if [ "$(id -u)" -ne 0 ]; then
 	echo "You need to run this with superuser privileges. Try 'sudo $0'."
 	exit 1
@@ -225,6 +265,7 @@ fi
 case "$1" in
 	run) run ;;
 	status) status ;;
+	devices) devices ;;
 	capable) capable ;;
-	*) echo "Usage: $0 run|status|capable" >&2; exit 2 ;;
+	*) echo "Usage: $0 run|status|devices|capable" >&2; exit 2 ;;
 esac

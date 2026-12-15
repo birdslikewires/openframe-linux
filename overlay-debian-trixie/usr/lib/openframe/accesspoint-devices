@@ -1,0 +1,220 @@
+#!/usr/bin/python3 -I
+
+## accesspoint-devices v26.12.2 (15th December 2026)
+##  Learns the address and name of each device joined to the access point, for Settings to
+##  show: run by /usr/lib/openframe/accesspoint beside hostapd. The router hands out the
+##  addresses, and the OpenFrame isn't in the way of that, so we listen on the Wi-Fi card
+##  for what a device says about itself: its DHCP request as it joins (the address it asks
+##  for, and its name), its ARP and its mDNS (its address, and the name it answers to). A
+##  filter in the kernel passes only those, so the rest of the traffic never reaches us.
+##
+##  Writes /run/of-accesspoint/devices (root's alone), a line for each device lately heard
+##  from: its MAC, address and name, tab-separated (a name only if it gave one).
+
+import ctypes, os, socket, struct, sys, time
+
+WLAN = "wlan0"
+OUT = "/run/of-accesspoint/devices"
+KEEP = 64 # devices remembered, the latest heard
+
+# Classic BPF: what a device sends us (not what we send it: the wired network's mDNS, flooded
+# out to the devices, is busy), ARP, or an unfragmented IPv4 UDP datagram from port 68 (a DHCP
+# client) or 5353 (mDNS); anything else is dropped in the kernel.
+FILTER = [
+	(0x20, 0, 0, 0xfffff004),  # ld pkttype        (SKF_AD_OFF + SKF_AD_PKTTYPE)
+	(0x15, 11, 0, 4),          # jeq OUTGOING      -> drop
+	(0x28, 0, 0, 12),          # ldh [12]          the EtherType
+	(0x15, 10, 0, 0x0806),     # jeq ARP           -> accept
+	(0x15, 0, 8, 0x0800),      # jeq IPv4, or      -> drop
+	(0x30, 0, 0, 23),          # ldb [23]          the protocol
+	(0x15, 0, 6, 17),          # jeq UDP, or       -> drop
+	(0x28, 0, 0, 20),          # ldh [20]          the fragment offset
+	(0x45, 4, 0, 0x1fff),      # jset              -> drop
+	(0xb1, 0, 0, 14),          # ldxb 4*([14]&0xf) the IP header's length
+	(0x48, 0, 0, 14),          # ldh [x+14]        the source port
+	(0x15, 2, 0, 68),          # jeq 68            -> accept
+	(0x15, 1, 0, 5353),        # jeq 5353          -> accept
+	(0x06, 0, 0, 0),           # drop
+	(0x06, 0, 0, 0x40000),     # accept
+]
+SO_ATTACH_FILTER = 26
+PACKET_OUTGOING = 4
+
+devices = {} # MAC -> [address, name, last heard]
+written = None
+
+
+def clean(name):
+	# a name to show: printable, without ".local" or a trailing dot, not too long
+	name = "".join(c for c in name if c.isprintable() and c != "\t").strip().rstrip(".")
+	if name.lower().endswith(".local"):
+		name = name[:-6]
+	return name.encode("utf-8")[:63].decode("utf-8", "ignore") # (63 bytes, as Settings holds, never part of a character)
+
+
+def heard(mac, ip=None, name=None):
+	d = devices.setdefault(mac, ["", "", 0])
+	if ip and ip != "0.0.0.0":
+		d[0] = ip
+	if name:
+		d[1] = clean(name)
+	d[2] = time.monotonic()
+	if len(devices) > KEEP:
+		del devices[min(devices, key=lambda m: devices[m][2])]
+
+
+def write():
+	global written
+	text = "".join("%s\t%s\t%s\n" % (m, d[0], d[1]) for m, d in sorted(devices.items()))
+	if text == written:
+		return
+	tmp = OUT + ".new"
+	fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+	with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as f: # (whatever the locale)
+		f.write(text)
+	os.replace(tmp, OUT)
+	written = text
+
+
+def dns_name(msg, at):
+	# a name in a DNS message, following compression pointers; returns it and where it ends.
+	# A name is at most 255 bytes and a few pointers, so a message made to loop can't keep us busy.
+	labels, end, hops, size = [], None, 0, 0
+	while at < len(msg) and hops < 8 and size <= 255:
+		n = msg[at]
+		if n == 0:
+			at += 1
+			break
+		if n & 0xc0 == 0xc0:
+			if at + 1 >= len(msg):
+				return None, len(msg)
+			if end is None:
+				end = at + 2
+			at = ((n & 0x3f) << 8) | msg[at + 1]
+			hops += 1
+			continue
+		labels.append(msg[at + 1:at + 1 + n].decode("utf-8", "replace"))
+		size += 1 + n
+		at += 1 + n
+	return ".".join(labels), end if end is not None else at
+
+
+def mdns(mac, ip, msg):
+	# an answer from the device naming its own address (an A record): the name it answers to
+	if len(msg) < 12:
+		return
+	qd, an, ns, ar = struct.unpack("!4H", msg[4:12])
+	at = 12
+	for _ in range(min(qd, 64)):
+		if at >= len(msg):
+			return
+		_, at = dns_name(msg, at)
+		at += 4
+	for _ in range(min(an + ns + ar, 64)):
+		name, at = dns_name(msg, at)
+		if name is None or at + 10 > len(msg):
+			return
+		rtype, _, _, rdlen = struct.unpack("!HHIH", msg[at:at + 10])
+		at += 10
+		if rtype == 1 and rdlen == 4 and at + 4 <= len(msg) and socket.inet_ntoa(msg[at:at + 4]) == ip:
+			heard(mac, ip, name)
+			return
+		at += rdlen
+
+
+def dhcp(mac, msg):
+	# a DHCP client's message: the address it asks for (option 50) or has (ciaddr), and its name (option 12)
+	if len(msg) < 240 or msg[236:240] != b"\x63\x82\x53\x63": # (and the magic cookie)
+		return
+	ip, name, kind = socket.inet_ntoa(msg[12:16]), None, 0
+	at = 240
+	while at + 1 < len(msg) and msg[at] != 255:
+		if msg[at] == 0:
+			at += 1
+			continue
+		code, n = msg[at], msg[at + 1]
+		val = msg[at + 2:at + 2 + n]
+		if code == 53 and n == 1:
+			kind = val[0]
+		elif code == 50 and n == 4 and len(val) == 4:
+			ip = socket.inet_ntoa(val)
+		elif code == 12:
+			name = val.decode("utf-8", "replace")
+		at += 2 + n
+	if kind in (3, 8): # a request (or an inform), not a discover
+		heard(mac, ip, name)
+	elif name:
+		heard(mac, None, name)
+
+
+def frame(f):
+	if len(f) < 14:
+		return
+	mac = f[6:12].hex(":")
+	kind = struct.unpack("!H", f[12:14])[0]
+	if kind == 0x0806 and len(f) >= 42 and f[22:28] == f[6:12]:
+		heard(mac, socket.inet_ntoa(f[28:32]))
+	elif kind == 0x0800 and len(f) >= 34:
+		ihl = (f[14] & 0xf) * 4
+		udp = 14 + ihl
+		if len(f) < udp + 8:
+			return
+		src = socket.inet_ntoa(f[26:30])
+		sport = struct.unpack("!H", f[udp:udp + 2])[0]
+		payload = f[udp + 8:]
+		if sport == 68:
+			dhcp(mac, payload)
+		elif sport == 5353:
+			heard(mac, src)
+			mdns(mac, src, payload)
+
+
+def listen():
+	# (protocol 0 hears nothing until it's bound, with the filter on, to the card alone: else
+	# what the wired network sends in the moment between would be taken for a device's)
+	s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, 0)
+	prog = b"".join(struct.pack("HBBI", *i) for i in FILTER)
+	buf = ctypes.create_string_buffer(prog)
+	s.setsockopt(socket.SOL_SOCKET, SO_ATTACH_FILTER, struct.pack("HL", len(FILTER), ctypes.addressof(buf)))
+	s.bind((WLAN, 0x0003))
+	s.settimeout(5)
+	return s, buf
+
+
+def main():
+	while True:
+		try:
+			write()
+		except OSError:
+			pass
+		try:
+			s, buf = listen()
+		except Exception:
+			time.sleep(2) # no card yet, or it's gone: wait for it
+			continue
+		try:
+			while True:
+				try:
+					f, addr = s.recvfrom(2048)
+				except socket.timeout:
+					continue
+				if addr[2] == PACKET_OUTGOING:
+					continue
+				try:
+					frame(f)
+				except Exception:
+					pass # a frame we can't make sense of: let be
+				try:
+					write()
+				except OSError:
+					pass # (/run full, say: next time)
+		except Exception:
+			s.close()
+			time.sleep(2)
+
+
+if __name__ == "__main__":
+	try:
+		main()
+	except KeyboardInterrupt:
+		sys.exit(0)
