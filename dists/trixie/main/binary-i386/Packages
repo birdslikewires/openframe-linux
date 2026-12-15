@@ -42,15 +42,15 @@ Description: OpenFrame's sample rate converter for ALSA
  mixer, say), in place of ALSA's own linear converter.
 
 Package: openframe-scripts
-Version: 26.12.63
+Version: 26.12.64
 Architecture: all
 Maintainer: OpenFrame <andy@dvsn.net>
 Depends: bash, dosfstools, e2fsprogs, yq, openframe-resampler, dbus-broker
-Filename: pool/trixie/openframe-scripts_26.12.63_all.deb
-Size: 300712
-MD5sum: 9ac244475f34bdf814a3b9996a94fd8b
-SHA1: 7b7cb43914ef635a3f52a1a1c21cca71eebfd61d
-SHA256: f080e63a6b273b450414db3a59ec66cfa60440f2792360f06e08453cece6b8f7
+Filename: pool/trixie/openframe-scripts_26.12.64_all.deb
+Size: 300716
+MD5sum: 4adb06639381de5cd2f9297aed88ae2b
+SHA1: ddf99a3c402df2f8ddbef5441107aac45790a569
+SHA256: 2f3d5aba34d4df60985c7993db88948cc05cd0198fcdf4b737c25ad5d2f3c0c0
 Section: admin
 Priority: optional
 Description: OpenFrame management scripts
@@ -79,17 +79,17 @@ Description: Sprite, the OpenFrame touch shell
  prompt back.
 
 Package: openframe-sprite-support
-Version: 26.12.63
+Version: 26.12.64
 Architecture: all
 Maintainer: OpenFrame <andy@dvsn.net>
-Depends: openframe-scripts (= 26.12.63), plymouth, python3-apt, cifs-utils, curl
-Breaks: openframe-scripts (<< 26.12.63)
-Replaces: openframe-scripts (<< 26.12.63)
-Filename: pool/trixie/openframe-sprite-support_26.12.63_all.deb
-Size: 83476
-MD5sum: 32a2a0b1592a4a11a0f50e846ff3b1d3
-SHA1: fab29a16685fcfbe160e610ff8fa72537f0afd67
-SHA256: c84fac69d0f7aee8f8f0c96a2196c91bab082b29f00c27803e43db76de76ec8d
+Depends: openframe-scripts (= 26.12.64), plymouth, python3-apt, cifs-utils, curl
+Breaks: openframe-scripts (<< 26.12.64)
+Replaces: openframe-scripts (<< 26.12.64)
+Filename: pool/trixie/openframe-sprite-support_26.12.64_all.deb
+Size: 83466
+MD5sum: 15c51952ec4c2b23d6c91c5ad9fa579b
+SHA1: a628b5e97be421d113cc2fa0c2d854ef5560b064
+SHA256: 1441d6d5a1e73cf0b160d32f1997d9df2577a0269ab2b00a657c83da376b7174
 Section: admin
 Priority: optional
 Description: OpenFrame scripts for Sprite, the touch shell
