@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## of-reset v26.12.2 (14th December 2026)
+## of-reset v26.12.3 (15th December 2026)
 ##  Erases an OpenFrame for its next owner, back to how its image left it, then restarts it.
 ##    of-reset --yes        do it (Sprite's About tab: "Erase everything", asked twice)
 ##    of-reset --dry-run    say what it would do, and do nothing
@@ -161,7 +161,8 @@ run rm -f /etc/ssh/ssh_host_*
 # --- what was kept from those settings, and the rest of the owner's ------------------------
 say "network settings kept from the old files, the interface's home screen, alarms and apps' data, update record"
 run rm -f /var/lib/of-netplan/wifi.txt /var/lib/of-netplan/ethernet.txt /var/lib/of-netplan/user.yaml \
-	/var/lib/of-netplan/live.yaml /var/lib/of-netplan/issue.note
+	/var/lib/of-netplan/live.yaml /var/lib/of-netplan/issue.note \
+	/var/lib/of-netplan/accesspoint.txt /var/lib/of-netplan/accesspoint /var/lib/of-netplan/accesspoint.new /var/lib/of-netplan/accesspoint.nocard
 run rm -f /etc/netplan/*.yaml
 run rm -rf /var/lib/sprite/layout /var/lib/sprite/welcomed /var/lib/sprite/resume /var/lib/private/sprite-apps /var/lib/sprite-apps /var/lib/of-update
 run rm -f /var/lib/sprite/alarms.txt /var/lib/sprite/alarms.txt.unreadable /var/lib/sprite/alarm-next /var/lib/sprite/alarm-resuming

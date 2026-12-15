@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 
-## of-ip v1.01 (6th May 2020)
+## of-ip v1.02 (15th December 2026)
 ##  Spits out the active IP addresses and their interfaces.
-##  On the OpenFrame we always sort wlan0 first if present.
+##  On the OpenFrame we always sort wlan0 first if present. br0 is eth0 while the wired
+##  network is shared over Wi-Fi.
 
-ip route | grep default | sort -r | grep 'wlan\|eth' | awk -F\  {'print $5":"$9'}
+ip route | grep default | sort -r | grep 'wlan\|eth\|br0' | awk -F\  {'print $5":"$9'}
 
 exit 0

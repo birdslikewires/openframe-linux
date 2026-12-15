@@ -1,0 +1,19 @@
+## Sharing the wired network over Wi-Fi.
+
+# With share=yes, the OpenFrame becomes a Wi-Fi access point for the network its
+# Ethernet cable is on. Phones and laptops that join it are on your own network, as
+# if they were plugged in. It only shares while the cable is in, and only while no
+# Wi-Fi network is set up in wifi.txt. For now this works on the OpenFrame 1 with
+# its own Wi-Fi card.
+
+share=no
+
+# The name devices see, and the password they need: 8 to 63 letters, digits and
+# symbols. A password is always needed, so nobody else can join your network.
+
+name=
+password=
+
+# Leave this empty and the OpenFrame picks the quietest of channels 1, 6 and 11.
+
+channel=

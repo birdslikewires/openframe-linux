@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## of-netplan v26.12.1 (14th December 2026)
+## of-netplan v26.12.2 (15th December 2026)
 ##  Manages the network configuration and MAC addresses on OpenFrame devices.
 ##
 ##  The settings are in the settings folder on the boot volume (OF-BOOT/settings,
@@ -8,6 +8,12 @@
 ##    wifi.txt      name= and password=: the Wi-Fi network to join, if any; and
 ##                  address=, gateway=, dns= for a fixed address (empty: automatic).
 ##    ethernet.txt  address=, gateway=, dns= for the wired network, the same way.
+##    accesspoint.txt  share=yes, name=, password= and channel=: the wired network shared
+##                  over Wi-Fi (see /usr/lib/openframe/accesspoint), only while wifi.txt names
+##                  no network and there's no network.yaml. eth0 then goes in a bridge, br0,
+##                  which has the LAN MAC and the wired network's address (from ethernet.txt),
+##                  and of-accesspoint.service adds the Wi-Fi card to it as an access point.
+##                  What it needs is kept in /var/lib/of-netplan/accesspoint, root's alone.
 ##    network.yaml  only if someone puts one there, for anything more (several Wi-Fi
 ##                  networks, other interfaces): a netplan configuration, used as it
 ##                  is. The .txt files then fill in only what it doesn't set up. A MAC
@@ -115,11 +121,13 @@ source /etc/os-release
 
 LAN="eth0"
 WLAN="wlan0"
+BRIDGE="br0"
 WLANTIMEOUT=15
 BOOTTIMEOUT=10
 SETDIR="/boot/settings"
 WIFITXT="$SETDIR/wifi.txt"
 ETHTXT="$SETDIR/ethernet.txt"
+APTXT="$SETDIR/accesspoint.txt"
 USERYAML="$SETDIR/network.yaml"
 LEGACYYAML="/boot/network.yaml"
 # The blank wifi.txt and ethernet.txt that new images have (this package's copies).
@@ -317,14 +325,14 @@ mac_ours() {
 	[ -n "$S" ] && { [ "$M" = "$S" ] || [ "$M" = "$(from_card "$S")" ]; }
 }
 
-# The settings in file $1 (wifi.txt or ethernet.txt), in variables named $2_ and the
-# setting: name, password, address, gateway and dns (empty if not set). It's read with
+# The settings in file $1 (wifi.txt, ethernet.txt or accesspoint.txt), in variables named $2_
+# and the setting: name, password, address, gateway, dns, share and channel (empty if not set). It's read with
 # bash alone, never run. Spaces around the names, the = and the values don't count,
 # nor do quotes around a value, Windows line endings, or the byte-order mark some
 # editors put at the start. Lines starting with # are notes.
 read_txt() {
 	local line k v
-	for k in name password address gateway dns; do printf -v "$2_$k" '%s' ""; done
+	for k in name password address gateway dns share channel; do printf -v "$2_$k" '%s' ""; done
 	[ -r "$1" ] || return 0
 	while IFS= read -r line || [ -n "$line" ]; do
 		line="${line%$'\r'}"
@@ -340,7 +348,7 @@ read_txt() {
 			v="${v:1:${#v}-2}"
 		fi
 		case "$k" in
-			name|password|address|gateway|dns) printf -v "$2_$k" '%s' "$v" ;;
+			name|password|address|gateway|dns|share|channel) printf -v "$2_$k" '%s' "$v" ;;
 		esac
 	done < "$1"
 }
@@ -524,7 +532,7 @@ read_user_yaml() {
 		if (.network | type) != "object" then error("not netplan") else . end
 		| "\(.network.ethernets[$lan].macaddress // "")|\(((.network.wifis // {}) | length) > 0
 			and ((.network.wifis[$wlan]["access-points"] // {}) | has("YOURWIFINAME") | not))"' \
-		"$USERYAML" 2>/dev/null) || return 1
+		"$USERSNAP" 2>/dev/null) || return 1
 	[[ "$OUT" == *"|"* ]] || return 1
 	USERMAC="${OUT%%|*}"
 	USERWIFI="${OUT##*|}"
@@ -534,7 +542,9 @@ read_user_yaml() {
 # Writes the live config: base $1 (settings/network.yaml, or - for none), with eth0's
 # MAC set to $2 (none: as the base has it), Ethernet from ethernet.txt if the base
 # doesn't set eth0 up, any YOURWIFINAME template left out, and the network from
-# wifi.txt added if WIFIUSE says so and the base has no Wi-Fi. Only a result that is
+# wifi.txt added if WIFIUSE says so and the base has no Wi-Fi. With APUSE (only ever without
+# settings/network.yaml), eth0 goes in bridge br0 instead, which takes its address and MAC,
+# for of-accesspoint.service to add the Wi-Fi card to. Only a result that is
 # still a netplan config replaces it, so a yq that fails can't fill the file with its
 # error message.
 build_live() {
@@ -548,7 +558,8 @@ build_live() {
 	   "$YQ" -y --arg lan "$LAN" --arg wlan "$WLAN" --arg mac "$2" \
 	         --arg name "$NAME" --arg pass "$WIFIPASS" \
 	         --arg eaddr "$E_ADDR" --arg egw "$E_GW" --argjson edns "$E_DNS" \
-	         --arg waddr "$W_ADDR" --arg wgw "$W_GW" --argjson wdns "$W_DNS" '
+	         --arg waddr "$W_ADDR" --arg wgw "$W_GW" --argjson wdns "$W_DNS" \
+	         --arg ap "$APUSE" --arg br "$BRIDGE" '
 		def net($addr; $gw; $dns; $metric):
 			(if $addr == "" then {"dhcp4": true, "dhcp-identifier": "mac",
 				"dhcp4-overrides": {"route-metric": $metric}}
@@ -568,6 +579,13 @@ build_live() {
 		| (if $name != "" and ((.network.wifis // {}) | length) == 0 then
 			.network.wifis[$wlan] = (net($waddr; $wgw; $wdns; 600)
 				+ {"access-points": {($name): (if $pass == "" then {} else {"password": $pass} end)}})
+		   else . end)
+		| (if $ap != "" then
+			.network.bridges[$br] = (.network.ethernets[$lan] | del(.macaddress))
+				+ {"interfaces": [$lan], "parameters": {"stp": false, "forward-delay": 0}}
+				+ (if $mac != "" then {"macaddress": $mac} else {} end)
+			| .network.ethernets[$lan] = (if $mac != "" then {"macaddress": $mac} else {} end)
+			| del(.network.wifis)
 		   else . end)' > "$T" 2>/dev/null &&
 	   [ -s "$T" ] && "$YQ" -e '.network | type == "object"' "$T" > /dev/null 2>&1; then
 		chmod 600 "$T"
@@ -596,12 +614,23 @@ remember() {
 	fi
 }
 
+# Is the live config ours for sharing the wired network (eth0 in our bridge)? A network.yaml of
+# the owner's own may have bridges too: never with sharing, which it turns off.
+# (Given a config we applied before, as $1, the caller checks it had no network.yaml.)
+sharing_live() {
+	if [ -n "${1:-}" ]; then grep -q '^  bridges:' "$1" 2>/dev/null; return; fi
+	[ ! -e "$USERSNAP" ] && grep -q '^  bridges:' "$LIVE" 2>/dev/null
+}
+
 # The text login prompt: the addresses (wlan0's only if Wi-Fi is set up, or "missing"
 # if wifi.txt has a network but there's no wlan0 to join it with: no card, or this
 # stick is in a unit without one), then anything about the settings that someone needs
 # to put right (issue.note).
 write_issue() {
-	if grep -q 'wifis:' "$LIVE" 2>/dev/null; then
+	if sharing_live; then
+		# sharing the wired network over Wi-Fi: the wired address is the bridge's
+		echo "${ID^} ${VERSION_CODENAME^} \n \l eth0:\4{$BRIDGE}" > /etc/issue
+	elif grep -q 'wifis:' "$LIVE" 2>/dev/null; then
 		echo "${ID^} ${VERSION_CODENAME^} \n \l wlan0:\4{wlan0} eth0:\4{eth0}" > /etc/issue
 	elif [ -n "$WIFINAME" ] && [ ! -e /sys/class/net/$WLAN ]; then
 		echo "${ID^} ${VERSION_CODENAME^} \n \l wlan0:missing eth0:\4{eth0}" > /etc/issue
@@ -678,17 +707,70 @@ wait_lan_mac() {
 # its DHCP client if there's still no IPv4 address: the lease then arrives in about
 # half a second. 'networkctl renew' doesn't help here; 'reconfigure' does.
 kick_dhcp() {
-	local COUNT=0
+	local COUNT=0 IF=$LAN
+	# sharing over Wi-Fi: the address is the bridge's (eth0 is in it)
+	sharing_live && IF=$BRIDGE
 	while [ $COUNT -lt 200 ] && [ "$(cat /sys/class/net/$LAN/carrier 2>/dev/null)" != 1 ]; do
 		COUNT=$((COUNT+1))
 		sleep 0.05
 	done
 	[ "$(cat /sys/class/net/$LAN/carrier 2>/dev/null)" = 1 ] || return 0
 	sleep 0.3
-	if ! ip -4 addr show $LAN | grep -q 'inet '; then
-		echo "No IPv4 address on $LAN yet, restarting its DHCP client."
-		networkctl reconfigure $LAN
+	if ! ip -4 addr show $IF 2>/dev/null | grep -q 'inet '; then
+		echo "No IPv4 address on $IF yet, restarting its DHCP client."
+		networkctl reconfigure $IF
 	fi
+}
+
+# What of-accesspoint.service needs to share the wired network over Wi-Fi (APUSE): the name,
+# password and channel from accesspoint.txt, in $STATEDIR/accesspoint, root's alone (it holds
+# the password); none without APUSE. Kept in step with the live config, so it's only changed
+# when that is. AP_CHANGED is set if it changed, for ap_service.
+ap_keep() {
+	local T="$STATEDIR/accesspoint.new" UM
+	AP_CHANGED=""
+	if [ -n "$APUSE" ]; then
+		UM=$(umask); umask 077
+		printf 'name=%s\npassword=%s\nchannel=%s\n' "$A_name" "$A_password" "$A_channel" > "$T"
+		umask "$UM"
+		cmp -s "$T" "$STATEDIR/accesspoint" || AP_CHANGED=1
+		mv -f "$T" "$STATEDIR/accesspoint"
+	elif [ -e "$STATEDIR/accesspoint" ]; then
+		rm -f "$STATEDIR/accesspoint"
+		AP_CHANGED=1
+	fi
+}
+
+# Starts of-accesspoint.service while sharing is on ($STATEDIR/accesspoint), again if what it
+# shares has changed (AP_CHANGED), and stops it otherwise. Without waiting: it waits for the
+# card and the cable itself.
+ap_service() {
+	if [ -e "$STATEDIR/accesspoint" ]; then
+		if [ -n "$AP_CHANGED" ]; then
+			systemctl --no-block restart of-accesspoint.service
+		else
+			systemctl --no-block start of-accesspoint.service
+		fi
+	elif systemctl -q is-active of-accesspoint.service 2>/dev/null; then
+		systemctl --no-block stop of-accesspoint.service
+	fi
+}
+
+# A settings file written again since we read it (Settings on the screen, while we worked): we
+# start again to apply it (three times at most, so a file that keeps changing can't keep us
+# going). Otherwise nothing.
+again_if_changed() {
+	local F
+	for F in "$WIFITXT" "$ETHTXT" "$APTXT" "$USERYAML"; do
+		if [ -e "$F" ]; then cmp -s "$F" "$SNAP/${F##*/}"; else [ ! -e "$SNAP/${F##*/}" ]; fi && continue
+		if (( ${OF_NETPLAN_AGAIN:-0} < 3 )); then
+			echo "${F##*/} changed while it was being applied: applying it again."
+			# (exec runs no EXIT trap: /boot is let go of first, if we made it writable)
+			[ -n "$BOOTRW" ] && { /usr/lib/openframe/bootrw close; trap - EXIT; }
+			OF_NETPLAN_AGAIN=$(( ${OF_NETPLAN_AGAIN:-0} + 1 )) exec "$0" # (the full run: --early never gets here)
+		fi
+		return 0
+	done
 }
 
 # Remove the network information file if present.
@@ -718,14 +800,27 @@ if [ -z "$MMCMAC" ] && is_mac "$OLDMMC" && [ "$(stored_mac)" = "$OLDMMC" ]; then
 fi
 
 migrate_legacy
-read_txt "$WIFITXT" W
-read_txt "$ETHTXT" E
+# The settings as they are now, read from copies: Settings on the screen may write one again
+# while we apply this (sharing turned off, then on at once), and what we remember as applied
+# must be what was. If one has changed by the time we're done, we start again (again_if_changed).
+SNAP=/run/of-netplan/settings
+mkdir -p $SNAP && chmod 700 $SNAP
+for F in "$WIFITXT" "$ETHTXT" "$APTXT" "$USERYAML"; do
+	if [ -e "$F" ]; then cp "$F" "$SNAP/${F##*/}"; else rm -f "$SNAP/${F##*/}"; fi
+done
+read_txt "$SNAP/wifi.txt" W
+read_txt "$SNAP/ethernet.txt" E
+read_txt "$SNAP/accesspoint.txt" A
+USERSNAP="$SNAP/network.yaml"
 WIFINAME="$W_name"
 WIFIPASS="$W_password"
 
 # Unchanged since we last ran? Then the live config is already right.
+# (Sharing that was turned down for the card, a USB stick that came up as wlan0, say, is looked
+# at again once the card's one that can.)
 if [ -s $STATEDIR/lan.mac ] && unchanged "$WIFITXT" wifi.txt && unchanged "$ETHTXT" ethernet.txt \
-	&& unchanged "$USERYAML" user.yaml \
+	&& unchanged "$APTXT" accesspoint.txt && unchanged "$USERYAML" user.yaml \
+	&& ! { [ -e $STATEDIR/accesspoint.nocard ] && /usr/lib/openframe/accesspoint capable; } \
 	&& [ -e $STATEDIR/live.yaml ] && cmp -s "$LIVE" $STATEDIR/live.yaml; then
 	echo "No changes to the network settings since last boot."
 	write_issue
@@ -741,7 +836,9 @@ if [ -s $STATEDIR/lan.mac ] && unchanged "$WIFITXT" wifi.txt && unchanged "$ETHT
 		update_bootnsh
 		wait_lan_mac "$LANMAC"
 		write_netinfo
+		ap_service
 		kick_dhcp
+		again_if_changed
 		exit 0
 	fi
 	# The LAN MAC is the internal memory's, as it was last boot, and NVRAM holds it (or
@@ -811,7 +908,9 @@ if [ -s $STATEDIR/lan.mac ] && unchanged "$WIFITXT" wifi.txt && unchanged "$ETHT
 		update_bootnsh
 		wait_lan_mac "$LANMAC"
 		write_netinfo
+		ap_service
 		kick_dhcp
+		again_if_changed
 		exit 0
 	fi
 fi
@@ -822,7 +921,7 @@ NOTES=()
 USEUSER=""
 USERMAC=""
 USERWIFI=""
-if [ -e "$USERYAML" ]; then
+if [ -e "$USERSNAP" ]; then
 	if read_user_yaml; then
 		USEUSER=1
 	else
@@ -842,6 +941,39 @@ if [ -n "$WIFINAME" ]; then
 		WIFIUSE=1
 	fi
 fi
+# Sharing the wired network over Wi-Fi (accesspoint.txt): only with Wi-Fi not set up and no
+# network.yaml, as the card can be one or the other, and a network.yaml is someone's own plan;
+# never on an OpenFrame 2, whose card we don't offer it on; and only with a name and a WPA2
+# password (8 to 63 printable characters, as the keyboard on the screen has), never open.
+APUSE=""
+rm -f $STATEDIR/accesspoint.nocard
+case "${A_share,,}" in
+	yes|on|true|1)
+		export LC_ALL=C
+		if [ "$(cat /sys/class/dmi/id/product_name 2>/dev/null)" = "OpenFrame 2" ]; then
+			NOTES+=("Sharing over Wi-Fi: only the OpenFrame 1 can, for now, so settings/accesspoint.txt isn't used.")
+		elif [ -e "$USERSNAP" ]; then
+			NOTES+=("Sharing over Wi-Fi: settings/network.yaml sets up the network, so settings/accesspoint.txt isn't used.")
+		elif [ -n "$WIFINAME" ]; then
+			NOTES+=("Sharing over Wi-Fi: Wi-Fi is set up in settings/wifi.txt, so the wired network isn't shared.")
+		elif [ -e /sys/class/net/wlan0 ] && ! /usr/lib/openframe/accesspoint capable; then
+			# (no card yet is fine: the OpenFrame 1's may turn up a little after us, and the access point waits for it)
+			NOTES+=("Sharing over Wi-Fi: only the OpenFrame 1's own Wi-Fi card can, for now, so settings/accesspoint.txt isn't used.")
+			touch $STATEDIR/accesspoint.nocard
+		elif (( ${#A_name} < 1 || ${#A_name} > 32 )) || [[ "$A_name" =~ [[:cntrl:]] ]]; then
+			NOTES+=("Sharing over Wi-Fi: the name in settings/accesspoint.txt must be 1 to 32 characters.")
+		elif (( ${#A_password} < 8 || ${#A_password} > 63 )) || [[ ! "$A_password" =~ ^[[:print:]]+$ ]]; then
+			NOTES+=("Sharing over Wi-Fi: the password in settings/accesspoint.txt must be 8 to 63 letters, digits or symbols.")
+		else
+			APUSE=1
+			if [ -n "$A_channel" ] && [[ ! "$A_channel" =~ ^([1-9]|1[01])$ ]]; then
+				NOTES+=("Sharing over Wi-Fi: the channel in settings/accesspoint.txt must be 1 to 11, so the quietest is chosen.")
+				A_channel=""
+			fi
+		fi
+		unset LC_ALL ;;
+esac
+
 static_settings E ethernet.txt Ethernet
 static_settings W wifi.txt Wi-Fi
 
@@ -986,7 +1118,7 @@ if [ -s "$LIVE" ]; then cp "$LIVE" /run/of-netplan/boot.yaml; else rm -f /run/of
 if [ -n "$USERMAC" ]; then LIVEMAC=""; else LIVEMAC="$LANMAC"; fi
 BUILT=""
 if [ -n "$USEUSER" ]; then
-	build_live "$USERYAML" "$LIVEMAC" && BUILT=user
+	build_live "$USERSNAP" "$LIVEMAC" && BUILT=user
 fi
 if [ -z "$BUILT" ]; then
 	build_live - "$LANMAC" && BUILT=default
@@ -1019,9 +1151,24 @@ if [ -n "$BUILT" ]; then
 	done
 fi
 
+# Sharing turned off: hostapd lets go of the card and the bridge first, before netplan takes
+# the bridge apart.
+if [ -n "$BUILT" ] && [ -z "$APUSE" ] && systemctl -q is-active of-accesspoint.service 2>/dev/null; then
+	systemctl stop of-accesspoint.service
+fi
+# Sharing turned on: a br0 without eth0 in it (one left behind, empty and down) is taken away
+# first. networkd won't make a bridge that's there already ("Failed to create netdev: File
+# exists") and never put eth0 in it, so the OpenFrame was off the network until it restarted.
+# One with eth0 in it is networkd's, working, and stays.
+if [ -n "$BUILT" ] && [ -n "$APUSE" ] && [ -e /sys/class/net/$BRIDGE/bridge ] &&
+   [ ! -e /sys/class/net/$BRIDGE/brif/$LAN ]; then
+	ip link delete $BRIDGE type bridge && echo "Took away a $BRIDGE left from before, for networkd to make afresh." && BRIDGE_NEW=1
+fi
+
 # Go live with the changes, then remember what we used for next boot. If netplan
 # refuses settings/network.yaml, go without it, so Ethernet works.
 APPLIED=""
+BRIDGE_NEW="${BRIDGE_NEW:-}"
 if [ -n "$BUILT" ] && netplan apply; then
 	APPLIED=1
 elif [ "$BUILT" = "user" ]; then
@@ -1032,13 +1179,43 @@ elif [ "$BUILT" = "user" ]; then
 	write_issue
 fi
 if [ -n "$APPLIED" ]; then
-	remember "$WIFITXT" wifi.txt
-	remember "$ETHTXT" ethernet.txt
-	remember "$USERYAML" user.yaml
+	# netplan leaves a bridge it no longer has in place: our sharing bridge goes once it isn't
+	# used (ours: we were sharing, by what was applied last; anyone else's br0 is let be)
+	# (and never one the config just applied has, as a network.yaml of the owner's may)
+	if [ -z "$APUSE" ] && [ -e /sys/class/net/$BRIDGE/bridge ] &&
+	   ! "$YQ" -e --arg b "$BRIDGE" '.network.bridges[$b]' "$LIVE" >/dev/null 2>&1 &&
+	   { [ -e $STATEDIR/accesspoint ] || { [ ! -e $STATEDIR/user.yaml ] && sharing_live $STATEDIR/live.yaml; }; }; then
+		ip link delete $BRIDGE type bridge && echo "Took away $BRIDGE: the wired network isn't shared now."
+	fi
+	# Sharing: eth0 should be in the bridge in a moment. If networkd hasn't put it there, the
+	# OpenFrame would be off the network, so the bridge is made afresh, once.
+	if [ -n "$APUSE" ]; then
+		for _ in $(seq 20); do [ -e /sys/class/net/$BRIDGE/brif/$LAN ] && break; sleep 0.5; done
+		if [ ! -e /sys/class/net/$BRIDGE/brif/$LAN ]; then
+			klog "$LAN didn't join $BRIDGE: making the bridge afresh."
+			ip link delete $BRIDGE type bridge 2>/dev/null
+			netplan apply
+			BRIDGE_NEW=1
+		fi
+	fi
+	ap_keep
+	# (hostapd puts the card in the bridge as it starts: a bridge made afresh under it needs it started again)
+	[ -n "$APUSE" ] && [ -n "$BRIDGE_NEW" ] && AP_CHANGED=1
+	remember "$SNAP/wifi.txt" wifi.txt
+	remember "$SNAP/ethernet.txt" ethernet.txt
+	remember "$SNAP/accesspoint.txt" accesspoint.txt
+	remember "$SNAP/network.yaml" user.yaml
 	cp "$LIVE" $STATEDIR/live.yaml
 	chmod 600 $STATEDIR/live.yaml
+elif [ -z "$APUSE" ]; then
+	# Turning sharing off holds even when netplan couldn't apply the rest: the service isn't
+	# started again below with the old password
+	ap_keep
 fi
 
 write_netinfo
+ap_service
+
+again_if_changed
 
 exit 0

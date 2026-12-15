@@ -1,0 +1,230 @@
+#!/usr/bin/env bash
+
+## accesspoint v26.12.1 (15th December 2026)
+##  Shares the wired network over Wi-Fi: the OpenFrame becomes a Wi-Fi access point for the
+##  network its Ethernet cable is on, so a phone or laptop where there's no Wi-Fi (a shed, say,
+##  with a cable out to it) joins the home network itself. The router hands out its address,
+##  and everything on the network (AirPlay, Lyrion, printers) is found as before.
+##
+##  Turned on in settings/accesspoint.txt (share=yes, name=, password=, channel=), or from
+##  Settings on the screen, which writes that file. of-netplan reads it: with Wi-Fi not set up
+##  (wifi.txt names no network) and no settings/network.yaml, it puts eth0 in a bridge, br0,
+##  which takes the LAN MAC and the wired network's address, and keeps what we need here in
+##  /var/lib/of-netplan/accesspoint (root's alone: it holds the password). Then it starts
+##  of-accesspoint.service, which runs this, and stops it when sharing is turned off.
+##
+##  Only WPA2 with a password (8 to 63 characters), CCMP alone: never an open network, which
+##  would let anyone in range onto the owner's network. Only the OpenFrame 1's own Wi-Fi card
+##  for now, the Ralink on its internal USB port, which works well as an access point
+##  (capable, below). Channels 1, 6 and 11 only, which every country allows, so no country
+##  needs setting: the one with least around it, unless channel= names one.
+##
+##  hostapd runs only while the Ethernet cable is in (eth0 has carrier): without it, devices
+##  would join a network that goes nowhere. It's started again if it stops by itself, up to
+##  five times in ten minutes.
+##
+##  accesspoint run       the service: waits for the card and the cable, then runs hostapd
+##  The state (below) is in /run/of-accesspoint/state too, for anyone to read: Sprite's status bar
+##  shows it. It's gone while the service isn't running.
+##
+##  accesspoint status    for Settings: state= (off, nocard, nocable, starting, on, failed),
+##                        name=, channel= and clients= (devices joined), then nothing more
+##  accesspoint capable   true if this OpenFrame's Wi-Fi card can be an access point
+
+STATEDIR="/var/lib/of-netplan"
+CONF="$STATEDIR/accesspoint"
+RUN="/run/of-accesspoint"
+CTRL="$RUN/ctrl"
+LAN="eth0"
+WLAN="wlan0"
+BRIDGE="br0"
+
+# The OpenFrame 1's Wi-Fi card, the Ralink (rt2800usb) on its internal USB port, 2-5. Never
+# an OpenFrame 2's (its own card, brcmsmac, isn't one we offer this on), nor a USB stick.
+capable() {
+	local dev
+	[ "$(cat /sys/class/dmi/id/product_name 2>/dev/null)" = "OpenFrame 2" ] && return 1
+	[ -e /sys/class/net/$WLAN/device ] || return 1
+	[ "$(basename "$(readlink -f /sys/class/net/$WLAN/device/driver)")" = rt2800usb ] || return 1
+	dev=$(readlink -f /sys/class/net/$WLAN/device/..)
+	[ "${dev##*/}" = 2-5 ] && [ "$(cat "$dev/idVendor" 2>/dev/null)" = 148f ]
+}
+
+# A value from $CONF (name, password, channel): each line key=value, as of-netplan wrote it.
+conf_get() {
+	sed -n "s/^$1=//p" "$CONF" 2>/dev/null | head -n 1
+}
+
+say() { echo "$1" > "$RUN/state.new" && mv -f "$RUN/state.new" "$RUN/state"; }
+
+carrier() { [ "$(cat /sys/class/net/$LAN/carrier 2>/dev/null)" = 1 ]; }
+
+# The channel, 1, 6 or 11, with the least Wi-Fi heard around it: each network within four
+# channels counts for more the stronger it's heard (a scan takes a few seconds). 6 if the
+# scan finds nothing, or fails.
+pick_channel() {
+	ip link set dev $WLAN up 2>/dev/null
+	iw dev $WLAN scan 2>/dev/null | awk '
+		/^BSS / { if (f) seen(); f = 0; s = -100 }
+		$1 == "freq:" { f = int($2) }
+		$1 == "signal:" { s = $2 + 0 }
+		function seen(  c, ch) {
+			if (f < 2412 || f > 2484) return
+			ch = f == 2484 ? 14 : (f - 2407) / 5
+			for (c = 1; c <= 11; c += 5) if (ch - c < 5 && c - ch < 5) w[c] += 100 + s
+		}
+		END {
+			if (f) seen()
+			best = 6
+			for (c = 1; c <= 11; c += 5) if (w[c] < w[best]) best = c
+			print best
+		}'
+}
+
+# The SSID as hex, for hostapd's ssid2 (so no character in a name is ever read as anything else)
+# (-v: od otherwise writes a repeated row of 16 bytes as *, as in a 32-byte name of two halves alike)
+hex() { printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n'; }
+
+write_hostapd() {
+	local name pass ch
+	name=$(conf_get name)
+	pass=$(conf_get password)
+	ch=$1
+	( umask 077
+	cat > "$RUN/hostapd.conf" <<-EOF
+		interface=$WLAN
+		bridge=$BRIDGE
+		driver=nl80211
+		ctrl_interface=$CTRL
+		ssid2=$(hex "$name")
+		utf8_ssid=1
+		hw_mode=g
+		supported_rates=60 90 120 180 240 360 480 540
+		basic_rates=60 120 240
+		multicast_to_unicast=1
+		channel=$ch
+		ieee80211n=1
+		ht_capab=[SHORT-GI-20][RX-STBC12]
+		wmm_enabled=1
+		logger_syslog=0
+		auth_algs=1
+		wpa=2
+		wpa_key_mgmt=WPA-PSK
+		rsn_pairwise=CCMP
+		wpa_pairwise=CCMP
+		wps_state=0
+		wpa_passphrase=$pass
+		max_num_sta=16
+		EOF
+	)
+}
+
+stop_hostapd() {
+	[ -n "$HPID" ] || return 0
+	kill "$HPID" 2>/dev/null
+	wait "$HPID" 2>/dev/null
+	HPID=""
+	ip link set dev $WLAN down 2>/dev/null
+}
+
+run() {
+	local name pass ch fails=() now
+	# (systemd makes $RUN, readable by all for the state that Sprite's status bar shows, and takes
+	# it away as we stop; hostapd.conf in it, with the password, is root's alone)
+	mkdir -p "$RUN"
+	rm -f "$RUN/channel"
+	name=$(conf_get name)
+	pass=$(conf_get password)
+	if [ -z "$name" ] || (( ${#pass} < 8 || ${#pass} > 63 )); then
+		echo "No access point settings in $CONF."
+		say failed
+		exit 1
+	fi
+	HPID=""
+	trap 'stop_hostapd; rm -f "$RUN/state" "$RUN/channel" "$RUN/hostapd.conf"; exit 0' TERM INT
+	while :; do
+		# The card: the OpenFrame 1's own, which may turn up a little after us
+		if ! capable; then
+			say nocard
+			sleep 2
+			continue
+		fi
+		# The bridge, from of-netplan's config, and the cable
+		if [ ! -e /sys/class/net/$BRIDGE ] || ! carrier; then
+			say nocable
+			sleep 2
+			continue
+		fi
+		say starting
+		ch=$(conf_get channel)
+		[[ "$ch" =~ ^([1-9]|1[01])$ ]] || ch=$(pick_channel)
+		[[ "$ch" =~ ^([1-9]|1[01])$ ]] || ch=6
+		echo "$ch" > "$RUN/channel"
+		write_hostapd "$ch"
+		echo "Sharing the wired network as $name on channel $ch."
+		hostapd "$RUN/hostapd.conf" &
+		HPID=$!
+		# While it runs: on once it says it's enabled; stopped if the cable comes out
+		while kill -0 "$HPID" 2>/dev/null; do
+			if ! carrier; then
+				echo "The Ethernet cable is out: not sharing until it's back."
+				stop_hostapd
+				break
+			fi
+			if [ "$(cat "$RUN/state")" != on ] &&
+			   hostapd_cli -p "$CTRL" -i $WLAN status 2>/dev/null | grep -qx 'state=ENABLED'; then
+				say on
+			fi
+			sleep 2
+		done
+		if [ -n "$HPID" ]; then
+			wait "$HPID" 2>/dev/null
+			HPID=""
+			now=$(cut -d. -f1 /proc/uptime)
+			fails+=("$now")
+			local recent=()
+			for t in "${fails[@]}"; do (( now - t < 600 )) && recent+=("$t"); done
+			fails=("${recent[@]}")
+			if (( ${#fails[@]} >= 5 )); then
+				echo "hostapd stopped five times in ten minutes: trying again in half an hour."
+				say failed
+				sleep 1800
+				fails=()
+				continue
+			fi
+			echo "hostapd stopped; starting it again in 10 seconds."
+			say starting
+			sleep 10
+		fi
+	done
+}
+
+status() {
+	local st name ch n=0
+	if [ "$(systemctl show -P ActiveState of-accesspoint.service 2>/dev/null)" != active ]; then
+		echo "state=off"
+		return 0
+	fi
+	st=$(cat "$RUN/state" 2>/dev/null)
+	echo "state=${st:-starting}"
+	name=$(conf_get name)
+	echo "name=${name//$'\n'/}"
+	ch=$(cat "$RUN/channel" 2>/dev/null)
+	echo "channel=$ch"
+	if [ "$st" = on ]; then
+		n=$(hostapd_cli -p "$CTRL" -i $WLAN list_sta 2>/dev/null | grep -c -E '^([0-9a-f]{2}:){5}[0-9a-f]{2}$')
+	fi
+	echo "clients=$n"
+}
+
+if [ "$(id -u)" -ne 0 ]; then
+	echo "You need to run this with superuser privileges. Try 'sudo $0'."
+	exit 1
+fi
+
+case "$1" in
+	run) run ;;
+	status) status ;;
+	capable) capable ;;
+	*) echo "Usage: $0 run|status|capable" >&2; exit 2 ;;
+esac

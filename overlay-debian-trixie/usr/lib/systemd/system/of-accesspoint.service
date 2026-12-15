@@ -1,0 +1,14 @@
+[Unit]
+Description=OpenFrame Wi-Fi access point (the wired network shared over Wi-Fi)
+# Started and stopped by of-netplan, which knows whether sharing is on (see
+# /usr/lib/openframe/accesspoint).
+ConditionPathExists=/var/lib/of-netplan/accesspoint
+After=systemd-networkd.service
+
+[Service]
+ExecStart=/usr/lib/openframe/accesspoint run
+Restart=on-failure
+RestartSec=10
+# its state, readable by all (Sprite's status bar), gone as it stops; hostapd.conf is root's alone
+RuntimeDirectory=of-accesspoint
+RuntimeDirectoryMode=0755

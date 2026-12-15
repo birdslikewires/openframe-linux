@@ -56,6 +56,10 @@ rm -f /boot/settings/interface.txt
 printf '## Sprite\n\nstartup=clock\ncalibration=1.01,0,-3,0,0.99,2\n' > /boot/settings/sprite.txt
 echo "network: {}" > /boot/settings/network.yaml
 echo "password=secret-wifi-pass" > /var/lib/of-netplan/wifi.txt
+# sharing the wired network over Wi-Fi, with its own password, on OF-BOOT and in of-netplan's records
+sed -i 's/^share=.*/share=yes/; s/^name=.*/name=Shed/; s/^password=.*/password=secret-ap-pass/' /boot/settings/accesspoint.txt
+echo "password=secret-ap-pass" > /var/lib/of-netplan/accesspoint.txt
+printf 'name=Shed\npassword=secret-ap-pass\nchannel=\n' > /var/lib/of-netplan/accesspoint
 echo "02:0e:8e:24:cd:0a" > /var/lib/of-netplan/lan.mac
 echo "wifis: secret-wifi-pass" > /etc/netplan/network.yaml
 echo "0 0 2 1 4 5 7 8" > /var/lib/sprite/layout
@@ -97,6 +101,8 @@ fi
 [ -z "$(ls /etc/ssh/ssh_host_* 2>/dev/null)" ] && ok "the SSH host keys go (new ones at the next start)" || bad "the SSH host keys go"
 cmp -s /boot/settings/wifi.txt /usr/lib/openframe/settings/wifi.txt && ! grep -rq secret-wifi-pass /boot/settings /var/lib/of-netplan /etc/netplan &&
 	ok "the Wi-Fi password is nowhere" || bad "the Wi-Fi password is nowhere" "$(grep -r secret-wifi-pass /boot /var/lib/of-netplan /etc/netplan)"
+cmp -s /boot/settings/accesspoint.txt /usr/lib/openframe/settings/accesspoint.txt && ! grep -rq secret-ap-pass /boot/settings /var/lib/of-netplan &&
+	ok "the access point's password is nowhere" || bad "the access point's password is nowhere" "$(grep -r secret-ap-pass /boot /var/lib/of-netplan)"
 [ ! -e /boot/settings/network.yaml ] && ok "the owner's own settings files go" || bad "the owner's own settings files go" "$(ls /boot/settings)"
 grep -qx 'calibration=1.01,0,-3,0,0.99,2' /boot/settings/interface.txt && grep -qx 'startup=' /boot/settings/interface.txt &&
 	[ ! -e /boot/settings/sprite.txt ] &&
