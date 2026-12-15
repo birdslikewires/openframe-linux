@@ -42,9 +42,10 @@ jobs:
           if ! echo "$PROMOTED" | grep -qE '^[0-9]+\.[0-9]+(\.[0-9]+)?$'; then
             echo "kernel_version isn't a version: '$PROMOTED'."; exit 1
           fi
-          id=$(gh run list --repo "$REPO" --workflow build.yml --status success --limit 100 \
-            --json databaseId,displayTitle \
-            --jq "[.[] | select(.displayTitle == \"image build v${PROMOTED} (testing kernel)\")][0].databaseId // empty")
+          # (successful ones picked out here, not with --status success: GitHub's filtered list can leave a finished run out, as it did 6.18.68's, as check.yml found too)
+          id=$(gh run list --repo "$REPO" --workflow build.yml --limit 100 \
+            --json databaseId,displayTitle,status,conclusion \
+            --jq "[.[] | select(.displayTitle == \"image build v${PROMOTED} (testing kernel)\" and .status == \"completed\" and .conclusion == \"success\")][0].databaseId // empty")
           if [ -z "$id" ]; then
             echo "No tested image of kernel ${PROMOTED}: check.yml builds one to release instead, at its next run."
             exit 1
