@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+
+case "${1:-}" in
+	remove|purge)
+		systemctl disable --quiet openframe-spotify-soloist.service 2>/dev/null || true
+		systemctl daemon-reload 2>/dev/null || true
+		;;
+esac
+
+if [ "${1:-}" = purge ]; then
+	rm -rf /etc/openframe-spotify-soloist /var/lib/openframe-spotify-soloist
+fi
+
+exit 0

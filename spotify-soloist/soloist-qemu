@@ -1,0 +1,73 @@
+#!/bin/sh
+# Execute the official ARM32 Soloist through qemu-arm. A tiny ARM guest helper
+# reads the API key from stdin, so QEMU's host command line never contains it.
+
+set -eu
+
+QEMU=${OF_SOLOIST_QEMU_BIN:-/usr/bin/qemu-arm}
+SYSROOT=${OF_SOLOIST_SYSROOT:-/usr/lib/openframe-spotify-soloist/armhf}
+ARCHLIB=$SYSROOT/usr/lib/arm-linux-gnueabihf
+LOADER=${OF_SOLOIST_LOADER:-$SYSROOT/lib/ld-linux-armhf.so.3}
+SHIM=${OF_SOLOIST_SHIM:-/usr/lib/openframe-spotify-soloist/shim/libpulse.so.0}
+LAUNCHER=${OF_SOLOIST_LAUNCHER:-/usr/lib/openframe-spotify-soloist/soloist-launcher}
+SOLOIST=${OF_SOLOIST_BINARY:-/var/lib/openframe-spotify-soloist/soloist-armhf}
+HOST_ARCH=${OF_SOLOIST_HOST_ARCH:-}
+
+fail() {
+	echo "openframe-spotify-soloist: $*" >&2
+	exit 1
+}
+
+elf_is_arm32() {
+	[ -f "$1" ] || return 1
+	flags=$(od -An -tu4 -j36 -N4 "$1" 2>/dev/null | tr -d '[:space:]')
+	[ "$(od -An -tx1 -N4 "$1" | tr -d '[:space:]')" = 7f454c46 ] &&
+		[ "$(od -An -tx1 -j4 -N1 "$1" | tr -d '[:space:]')" = 01 ] &&
+		[ "$(od -An -tx1 -j5 -N1 "$1" | tr -d '[:space:]')" = 01 ] &&
+		[ "$(od -An -tx1 -j18 -N2 "$1" | tr -d '[:space:]')" = 2800 ] &&
+		[ -n "$flags" ] && [ $((flags & 1024)) -ne 0 ]
+}
+
+[ -n "$HOST_ARCH" ] || HOST_ARCH=$(dpkg --print-architecture 2>/dev/null || uname -m)
+[ "$HOST_ARCH" = i386 ] || fail "this add-on is for the OpenFrame i386 host (host architecture: $HOST_ARCH)"
+[ -x "$QEMU" ] || fail "qemu-arm is unavailable at $QEMU; install the qemu-user Debian package"
+[ -f "$LOADER" ] && [ -r "$LOADER" ] ||
+	fail "isolated ARMhf loader is unavailable at $LOADER; reinstall openframe-spotify-soloist-armhf-runtime"
+[ -d "$ARCHLIB" ] || fail "isolated ARMhf library directory is unavailable at $ARCHLIB"
+elf_is_arm32 "$SHIM" ||
+	fail "the Pulse-to-ALSA shim at $SHIM is not a hard-float ARM32 ELF; reinstall the pinned shim package"
+elf_is_arm32 "$LAUNCHER" ||
+	fail "the ARM guest launcher at $LAUNCHER is not a hard-float ARM32 ELF; reinstall openframe-spotify-soloist"
+elf_is_arm32 "$SOLOIST" ||
+	fail "the official Soloist at $SOLOIST is not a little-endian hard-float ARM32 ELF; install the ARM32 archive"
+
+# The service's ARM helper is the only code allowed to add this option. A
+# direct wrapper caller must not place the key in qemu-arm's host argv.
+for arg; do
+	case "$arg" in
+		--api-key|--api-key=*|-k|-k?*) fail "API keys must be supplied through the root-opened stdin, not qemu-arm arguments" ;;
+	esac
+done
+
+# Host-loader variables stay away from qemu. QEMU's -E sets the variables only
+# in the guest, where the dynamic loader preloads the ARMhf shim into the
+# helper and again into Soloist after the helper's execve.
+unset LD_PRELOAD LD_LIBRARY_PATH API_KEY APULSE_EXTERNAL_VOLUME
+APULSE_PLAYBACK_DEVICE=default
+export APULSE_PLAYBACK_DEVICE
+
+# A version probe does not need a key or the guest launcher. Keep this path
+# direct so installs and status checks remain non-interactive.
+if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
+	exec "$QEMU" -L "$SYSROOT" \
+		-E "LD_PRELOAD=$SHIM" \
+		-E "LD_LIBRARY_PATH=$ARCHLIB" \
+		"$LOADER" --library-path "$ARCHLIB" \
+		"$SOLOIST" --version
+fi
+
+exec "$QEMU" -L "$SYSROOT" \
+	-E "LD_PRELOAD=$SHIM" \
+	-E "LD_LIBRARY_PATH=$ARCHLIB" \
+	"$LOADER" --library-path "$ARCHLIB" \
+	"$LAUNCHER" "$SOLOIST" "$@"

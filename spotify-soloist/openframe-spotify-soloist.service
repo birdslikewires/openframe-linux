@@ -1,0 +1,31 @@
+[Unit]
+Description=Spotify Soloist on the OpenFrame audio output
+Wants=network-online.target
+After=network-online.target sound.target
+ConditionPathExists=/var/lib/openframe-spotify-soloist/soloist-armhf
+ConditionFileNotEmpty=/etc/openframe-spotify-soloist/api-key
+
+[Service]
+Type=simple
+DynamicUser=yes
+SupplementaryGroups=audio
+StateDirectory=openframe-spotify-soloist/state
+RuntimeDirectory=openframe-spotify-soloist
+UMask=0077
+StandardInput=file:/etc/openframe-spotify-soloist/api-key
+ExecStart=/bin/bash /usr/lib/openframe-spotify-soloist/spotify-soloist-service
+Restart=on-failure
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+Environment=HOME=%S/openframe-spotify-soloist/state
+Environment=XDG_RUNTIME_DIR=%t/openframe-spotify-soloist
+# Software volume leaves OpenFrame's hardware/software ALSA mixer untouched.
+# Leave APULSE_EXTERNAL_VOLUME unset unless the operator deliberately wires
+# Soloist volume events to another mixer.
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Debian ARMhf runtime for OpenFrame Spotify Soloist
+
+Files: *
+License: Debian
+ The files in this package are exact, unmodified armhf files extracted from
+ Debian Trixie binary packages selected by apt. Their package names and
+ versions are listed in /usr/share/doc/openframe-spotify-soloist-armhf-runtime/debian-packages.
+ Copyright and licensing remain those of the corresponding Debian packages.
+ This wrapper package does not assign a new licence to them.

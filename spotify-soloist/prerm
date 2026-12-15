@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+
+case "${1:-}" in
+	remove|upgrade|deconfigure)
+		systemctl stop openframe-spotify-soloist.service 2>/dev/null || true
+		;;
+esac
+
+exit 0

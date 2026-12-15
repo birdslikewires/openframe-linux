@@ -1,0 +1,25 @@
+#!/bin/bash
+# The root-opened API-key file is inherited on stdin. It is read only by the
+# ARM guest launcher, never placed in a shell variable or host QEMU argv.
+
+set -u
+
+SOLOIST=${OF_SOLOIST_WRAPPER:-/usr/lib/openframe-spotify-soloist/soloist-qemu}
+STATE=${OF_SOLOIST_STATE_DIR:-/var/lib/openframe-spotify-soloist/state}
+PLAYER_NAME=${OF_SOLOIST_PLAYER_NAME:-/etc/openframe/player-name}
+
+DEVICE_NAME=OpenFrame
+if [ -r "$PLAYER_NAME" ]; then
+	DEVICE_NAME=$(head -n 1 "$PLAYER_NAME" | tr -d '\r\n')
+	DEVICE_NAME=${DEVICE_NAME:0:64}
+	[ -n "$DEVICE_NAME" ] || DEVICE_NAME=OpenFrame
+fi
+
+mkdir -p "$STATE/data" "$STATE/cache"
+chmod 0700 "$STATE/data" "$STATE/cache"
+
+exec env -u API_KEY "$SOLOIST" \
+	--device-name "$DEVICE_NAME" \
+	--data-dir "$STATE/data" \
+	--cache-dir "$STATE/cache" \
+	--ws 127.0.0.1:9878

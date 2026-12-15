@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+
+case "${1:-}" in
+	configure)
+		install -d -o root -g root -m 0700 /etc/openframe-spotify-soloist
+		[ -e /etc/openframe-spotify-soloist/api-key ] ||
+			install -o root -g root -m 0600 /dev/null /etc/openframe-spotify-soloist/api-key
+		install -d -o root -g root -m 0755 /var/lib/openframe-spotify-soloist
+		systemctl daemon-reload 2>/dev/null || true
+		# Enable at boot, but the unit's conditions skip it until both the protected
+		# key and the operator-installed binary exist.
+		systemctl enable --quiet openframe-spotify-soloist.service 2>/dev/null || true
+		systemctl restart openframe-spotify-soloist.service 2>/dev/null || true
+		;;
+esac
+
+exit 0

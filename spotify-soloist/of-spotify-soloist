@@ -1,0 +1,179 @@
+#!/bin/sh
+# Operator lifecycle for the unredistributed official Soloist ARM32 binary and
+# protected API key.
+
+set -eu
+umask 077
+
+UNIT=openframe-spotify-soloist.service
+API=/etc/openframe-spotify-soloist/api-key
+BIN_DIR=/var/lib/openframe-spotify-soloist
+BIN=$BIN_DIR/soloist-armhf
+URL=https://soloist-builds.spotifycdn.com/soloist_release_arm32.tar.gz
+WRAPPER=/usr/lib/openframe-spotify-soloist/soloist-qemu
+
+usage() {
+	echo "Usage: of-spotify-soloist set-api-key | clear-api-key | download | install-binary ARCHIVE | status | test | restart" >&2
+	exit 2
+}
+
+root_only() {
+	[ "$(id -u)" -eq 0 ] || { echo "of-spotify-soloist: this command needs root" >&2; exit 1; }
+}
+
+restart() {
+	systemctl daemon-reload 2>/dev/null || true
+	systemctl enable "$UNIT" 2>/dev/null || true
+	systemctl restart "$UNIT" 2>/dev/null || true
+}
+
+arm_elf() {
+	[ -f "$1" ] || return 1
+	flags=$(od -An -tu4 -j36 -N4 "$1" 2>/dev/null | tr -d '[:space:]')
+	[ "$(od -An -tx1 -N4 "$1" | tr -d '[:space:]')" = 7f454c46 ] &&
+		[ "$(od -An -tx1 -j4 -N1 "$1" | tr -d '[:space:]')" = 01 ] &&
+		[ "$(od -An -tx1 -j5 -N1 "$1" | tr -d '[:space:]')" = 01 ] &&
+		[ "$(od -An -tx1 -j18 -N2 "$1" | tr -d '[:space:]')" = 2800 ] &&
+		[ -n "$flags" ] && [ $((flags & 1024)) -ne 0 ]
+}
+
+extract_binary() {
+	archive=$1
+	out=$2
+	[ -f "$archive" ] || { echo "of-spotify-soloist: archive not found: $archive" >&2; exit 1; }
+	count=$(tar -tzf "$archive" 2>/dev/null | grep -Fxc soloist || true)
+	[ "$count" -eq 1 ] ||
+		{ echo "of-spotify-soloist: archive must contain one top-level soloist entry" >&2; exit 1; }
+	tar -xOzf "$archive" soloist > "$out"
+	arm_elf "$out" || { echo "of-spotify-soloist: archive does not contain the required hard-float ARM32 ELF" >&2; exit 1; }
+	[ -s "$out" ] || { echo "of-spotify-soloist: extracted Soloist is empty" >&2; exit 1; }
+	chmod 0755 "$out"
+}
+
+report_version() {
+	output=$1
+	mode=${2:-status}
+	printf '%s\n' "$output"
+	epoch=$(printf '%s\n' "$output" |
+		grep -Eo 'build [0-9]{10}' | tail -1 | awk '{print $2}' || true)
+	if [ -z "$epoch" ]; then
+		iso=$(printf '%s\n' "$output" |
+			grep -Eo '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z' |
+			head -1 || true)
+		[ -n "$iso" ] && epoch=$(date -u -d "$iso" +%s 2>/dev/null || true)
+	fi
+	if [ -z "$epoch" ]; then
+		if [ "$mode" = install ]; then
+			echo "Soloist build age: unknown; refusing an untraceable expiry date" >&2
+			return 1
+		fi
+		echo "Soloist build age: unknown (version output has no recognised build timestamp)"
+		return 0
+	fi
+	now=$(date +%s)
+	[ "$epoch" -le "$now" ] 2>/dev/null ||
+		{ echo "of-spotify-soloist: Soloist reports a build timestamp in the future" >&2; return 1; }
+	age=$(( (now - epoch) / 86400 ))
+	echo "Soloist build age: $age days (official builds expire after about 90 days)"
+	if [ "$age" -ge 90 ]; then
+		echo "Soloist build is expired; install a fresh ARM32 build." >&2
+		[ "$mode" = install ] && return 1
+	elif [ "$age" -ge 75 ]; then
+		echo "Soloist build should be refreshed now; it is within 15 days of expiry." >&2
+	fi
+	return 0
+}
+
+case "${1:-}" in
+	set-api-key)
+		root_only
+		[ "$#" -eq 1 ] || usage
+		tmp=$(mktemp "${API}.new.XXXXXX")
+		trap 'rm -f "$tmp"' EXIT HUP INT TERM
+		echo "Spotify Soloist API key (input is not echoed):" >&2
+		if [ -t 0 ]; then
+			stty -echo
+			IFS= read -r key || true
+			stty echo
+			echo >&2
+		else
+			IFS= read -r key || true
+		fi
+		[ -n "$key" ] || { echo "of-spotify-soloist: API key cannot be empty" >&2; exit 1; }
+		[ "${#key}" -le 4096 ] || { echo "of-spotify-soloist: API key is too long" >&2; exit 1; }
+		printf '%s\n' "$key" > "$tmp"
+		unset key
+		chown root:root "$tmp"
+		chmod 0600 "$tmp"
+		sync "$tmp"
+		mv -f "$tmp" "$API"
+		trap - EXIT HUP INT TERM
+		restart
+		echo "API key stored. The service starts or restarts once its ARM32 binary is present."
+		;;
+	clear-api-key)
+		root_only
+		[ "$#" -eq 1 ] || usage
+		: > "$API"
+		chown root:root "$API"
+		chmod 0600 "$API"
+		systemctl stop "$UNIT" 2>/dev/null || true
+		echo "API key cleared; the service is stopped."
+		;;
+	download)
+		root_only
+		[ "$#" -eq 1 ] || usage
+		archive=$(mktemp)
+		trap 'rm -f "$archive"' EXIT HUP INT TERM
+		curl --proto '=https' --tlsv1.2 -fsSL "$URL" -o "$archive"
+		"$0" install-binary "$archive"
+		;;
+	install-binary)
+		root_only
+		[ "$#" -eq 2 ] || usage
+		install -d -m 0755 "$BIN_DIR"
+		candidate=$(mktemp "$BIN_DIR/soloist-armhf.candidate.XXXXXX")
+		trap 'rm -f "$candidate"' EXIT HUP INT TERM
+		extract_binary "$2" "$candidate"
+		version_output=$(OF_SOLOIST_BINARY=$candidate "$WRAPPER" --version 2>&1) ||
+			{ echo "of-spotify-soloist: candidate did not run through qemu-arm and the isolated ARMhf runtime" >&2; exit 1; }
+		report_version "$version_output" install ||
+			{ echo "of-spotify-soloist: refusing the expired candidate" >&2; exit 1; }
+		[ -e "$BIN" ] && { rm -f "$BIN.previous"; mv -f "$BIN" "$BIN.previous"; }
+		if ! mv -f "$candidate" "$BIN"; then
+			[ -e "$BIN.previous" ] && mv -f "$BIN.previous" "$BIN"
+			exit 1
+		fi
+		trap - EXIT HUP INT TERM
+		restart
+		echo "Installed the official ARM32 Soloist binary. Spotify Soloist builds expire in about 90 days."
+		;;
+	status)
+		[ "$#" -eq 1 ] || usage
+		[ -s "$API" ] && echo "API key: configured" || echo "API key: missing"
+		if [ -f "$BIN" ]; then
+			echo "Soloist binary: $BIN"
+			if version_output=$("$WRAPPER" --version 2>&1); then
+				report_version "$version_output" status
+			else
+				echo "Soloist version check failed:" >&2
+				printf '%s\n' "$version_output" >&2
+			fi
+		else
+			echo "Soloist binary: missing (sudo of-spotify-soloist download)"
+		fi
+		systemctl is-enabled "$UNIT" 2>/dev/null || true
+		systemctl is-active "$UNIT" 2>/dev/null || true
+		;;
+	test)
+		[ "$#" -eq 1 ] || usage
+		version_output=$("$WRAPPER" --version 2>&1)
+		report_version "$version_output" status
+		;;
+	restart)
+		root_only
+		[ "$#" -eq 1 ] || usage
+		restart
+		;;
+	*) usage ;;
+esac

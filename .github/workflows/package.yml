@@ -28,6 +28,8 @@ on:
       - 'overlay-*/etc/apt/preferences.d/openframe-*'
       - 'overlay-*/usr/share/keyrings/**'
       - 'package/**'
+      - 'spotify-soloist/**'
+      - 'tests/test_spotify_soloist.sh'
       - '.github/workflows/package.yml'
   workflow_dispatch:
 
@@ -50,7 +52,7 @@ jobs:
           fetch-depth: 0    # the version counts this month's commits
 
       - name: Install tools
-        run: sudo apt-get install -y apt-utils dpkg-dev
+        run: sudo apt-get install -y apt-utils dpkg-dev gcc gcc-arm-linux-gnueabihf
 
       # OpenFrame Flash's firmware step against a stand-in updater: never carrying on or
       # stopping once a try hasn't verified, and the updater's dumps kept from filling /tmp.
@@ -135,6 +137,9 @@ jobs:
       - name: Test where the sound goes
         run: bash tests/test_of_audio.sh
 
+      - name: Test Spotify Soloist's direct-audio add-on
+        run: bash tests/test_spotify_soloist.sh
+
       # 'of-settings vanilla', plain Debian: this run's two packages (package/build.sh) on a
       # stand-in with Sprite, an app, Plymouth and unattended-upgrades, all purged with what only
       # they needed, openframe-scripts left whole, the last ping sent and the owner's files kept.
@@ -201,6 +206,24 @@ jobs:
             rm -rf out
           done
 
+          # Optional standalone add-on: two independent Debian packages. Its ARMhf
+          # ALSA runtime is resolved from Debian Trixie and the MIT libpulse-to-ALSA
+          # shim is pinned by release checksum. The proprietary Soloist executable
+          # is never downloaded here.
+          spotify_version=$(bash spotify-soloist/version.sh)
+          docker run --rm \
+            -v "$PWD:/src" \
+            -w /src \
+            debian:trixie bash -ceu \
+            'apt-get -qq --error-on=any update && apt-get -qq install -y --no-install-recommends bash ca-certificates curl coreutils dpkg-dev apt-utils file gcc-arm-linux-gnueabihf; bash spotify-soloist/build.sh spotify-soloist "$1" /src/out' \
+            _ "$spotify_version"
+          bash ci/apt-suite.sh add trixie-testing \
+            "out/openframe-spotify-soloist_${spotify_version}_i386.deb" \
+            "out/openframe-spotify-soloist-armhf-runtime_${spotify_version}_all.deb"
+          bash spotify-soloist/version.sh --news > \
+            apt-repo/news/openframe-spotify-soloist.news
+          rm -rf out
+
           # The public key for new systems: the shared one once the package ships it.
           gpg --export ${PUBLISH_KEY:-} > apt-repo/key.gpg
 
@@ -223,4 +246,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ASSIGNEE: ${{ vars.TESTING_ASSIGNEE || 'andydvsn' }}   # who's told (an organisation can't be)
         run: |
-          bash ci/testing-issue.sh "openframe-scripts and openframe-sprite-support $(bash package/version.sh overlay-debian-trixie/) are in testing (${GITHUB_SHA::7})."
+          bash ci/testing-issue.sh "openframe-scripts/openframe-sprite-support $(bash package/version.sh overlay-debian-trixie/) and Spotify Soloist $(bash spotify-soloist/version.sh) are in testing (${GITHUB_SHA::7})."

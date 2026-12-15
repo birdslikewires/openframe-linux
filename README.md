@@ -127,6 +127,15 @@ Sound at another rate than the OpenFrame's mixer (48 kHz into its 44.1 kHz, say)
 
 An OpenFrame 2 with a Broadcom Crystal HD decoder card in its mini PCIe slot can play H.264 video up to 1080p with `chdplay`, from the optional `openframe-crystalhd` package (`sudo apt install openframe-crystalhd`). The package holds the Crystal HD library with our fixes, the card's firmware and the player. The kernel driver comes with the OpenFrame kernel and loads by itself when the card is fitted; see [crystalhd/README.md](crystalhd/README.md).
 
+## Spotify Soloist
+
+The optional `openframe-spotify-soloist` system add-on runs one official ARM32
+Soloist executable through `qemu-arm` and an isolated ARMhf libpulse-to-ALSA
+shim. Audio goes directly through OpenFrame's existing `/etc/asound.conf`
+default, with no PulseAudio/PipeWire daemon, Lyrion plugin, ffmpeg or relay.
+Setup, the protected API key, binary expiry/update handling and troubleshooting
+are in [spotify-soloist/README.md](spotify-soloist/README.md).
+
 ## Scripts
 
 Some of these are more useful than others, depending upon your build environment. You'll definitely want `of-imgcreate.sh`, while the others are mostly for self-hosted setups or building an image manually.
