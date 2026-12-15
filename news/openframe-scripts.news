@@ -1,3 +1,4 @@
+26.12.63	An OpenFrame you haven't named shows on your router as openframe and the end of its MAC address, such as openframe-c3f3, so several are easy to tell apart.
 26.12.61	Each OpenFrame keeps the same wired network address whatever's installed, after restarting once by itself to remember it.
 26.12.59	Alarms can ring through a USB DAC as well as the OpenFrame's own speaker, when you turn that on for it.
 26.12.58	Alarms ring on the OpenFrame's own speaker or headphone socket, rather than through a USB DAC.
