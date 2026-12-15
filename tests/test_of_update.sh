@@ -355,7 +355,7 @@ rm -rf /tmp/apt
 reset
 touch /tmp/BROKEN
 "$U" check >/dev/null 2>&1
-[ "$("$U" status | sed -n 's/^result=//p')" = failed ] && "$U" status | grep -q '^message=.*half done: trying again puts it right' &&
+[ "$("$U" status | sed -n 's/^result=//p')" = failed ] && "$U" status | grep -q "^message=.*didn't finish. Tap Try again and we'll finish it" &&
 	ok "a check finds a package half installed: it says so, and that trying again puts it right" || bad "a check finds a package half installed" "$("$U" status)"
 : > /tmp/calls
 "$U" run now >/dev/null 2>&1
@@ -366,7 +366,7 @@ touch /tmp/BROKEN; echo openframe-scripts > /tmp/BROKEN_REMOVES
 : > /tmp/calls
 "$U" run now >/dev/null 2>&1
 ! grep -q "^apt-get -y -q .* -f install" /tmp/calls && [ "$("$U" status | sed -n 's/^result=//p')" = failed ] &&
-	"$U" status | grep -q "^message=.*can't be put right by itself (it would remove openframe-scripts)" &&
+	"$U" status | grep -q "^message=.*we can't finish it by ourselves (it would remove openframe-scripts)" &&
 	ok "but not when that would remove a system package: left, and said what" || bad "a fix that would remove a package" "$(cat /tmp/calls; "$U" status)"
 reset
 touch /tmp/BROKEN; echo ofapp-clock > /tmp/BROKEN_REMOVES

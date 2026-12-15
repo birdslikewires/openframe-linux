@@ -747,7 +747,7 @@ run)
 	fi
 	set_state preparing
 	MEND_WHY=""
-	mend || fail "an earlier update was left half done, and can't be put right by itself${MEND_WHY:+ ($MEND_WHY)}"
+	mend || fail "an earlier update didn't finish, and we can't finish it by ourselves${MEND_WHY:+ ($MEND_WHY)}"
 	# Worked out, downloaded and installed in one go (of-update-apt upgrade writes the list as it plans, then sets the state to downloading and installing); then the notes for whatever's still waiting
 	APPS_BEFORE=$(app_versions)
 	"$APTHELPER" upgrade
@@ -821,7 +821,7 @@ check)
 	# Update now's to do (a check changes nothing); never "up to date"
 	if half_done; then
 		put "checked=$(date +%s)" "pending=0"
-		fail "an earlier update was left half done: trying again puts it right, and the next update does by itself"
+		fail "an earlier update didn't finish. Tap Try again and we'll finish it"
 	fi
 	set_state preparing
 	write_list || fail "the updates couldn't be worked out"
