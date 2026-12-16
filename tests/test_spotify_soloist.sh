@@ -27,9 +27,13 @@ mkdir -p "$archlib" "${loader%/*}"
 : > "$loader"
 chmod 0755 "$loader"
 armelf() {
-	printf '\177ELF\001\001\001\000\000\000\000\000\000\000\000\000\000\000\002\000\050\000' > "$1"
-	dd if=/dev/zero bs=1 count=16 >> "$1" 2>/dev/null
-	printf '\000\004\000\005' >> "$1"
+	dd if=/dev/zero of="$1" bs=1 count=40 status=none
+	printf '\177ELF\001\001\001\000' |
+		dd of="$1" bs=1 seek=0 conv=notrunc status=none
+	printf '\050\000' |
+		dd of="$1" bs=1 seek=18 conv=notrunc status=none
+	printf '\000\004\000\005' |
+		dd of="$1" bs=1 seek=36 conv=notrunc status=none
 	chmod 0755 "$1"
 }
 armelf "$work/soloist"
