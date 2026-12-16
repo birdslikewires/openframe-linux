@@ -282,7 +282,9 @@ read_runtime_user(char *user, size_t size)
 	if (!valid_runtime_user(buffer, used))
 		return 0;
 	buffer[used] = '\0';
-	snprintf(user, size, "%s", buffer);
+	if (used >= size)
+		return 0;
+	memcpy(user, buffer, used + 1);
 	return 1;
 }
 
