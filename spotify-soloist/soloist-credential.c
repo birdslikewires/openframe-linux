@@ -720,7 +720,15 @@ prepare_get_info_response(int fd, const char *buffer, size_t length,
 	state = state_find(fd);
 	get_info = state && state->get_info;
 	unlock_hooks();
-	if (!get_info || !headers_end)
+	if (!get_info) {
+		if (headers_end && diagnostics_enabled() &&
+		    memmem(buffer, length, "\"activeUser\"", 12))
+			fprintf(stderr,
+				"soloist-credential: getInfo response ignored: "
+				"request not tracked\n");
+		return NULL;
+	}
+	if (!headers_end)
 		return NULL;
 	body = headers_end + 4;
 	content_length = find_content_length(buffer, headers_end, &length_end);
