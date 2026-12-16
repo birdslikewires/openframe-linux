@@ -495,9 +495,13 @@ get_info(int mode)
 	}
 	failed |= check(n > 0, "getInfo response write failed");
 	n = recv(pair[0], received, sizeof(received), 0);
-	failed |= check(n > 0 &&
-		memmem(received, (size_t)n, expected, sizeof(expected) - 1),
-		"empty activeUser was not filled");
+	if (check(n > 0, "getInfo response receive failed") ||
+	    check(memmem(received, (size_t)n, expected, sizeof(expected) - 1),
+		"empty activeUser was not filled")) {
+		fprintf(stderr, "persistent guard test: response=%.*s\n",
+			(int)(n > 0 ? n : 0), received);
+		failed = 1;
+	}
 	failed |= check(!memmem(received, (size_t)n,
 		"client-secret", sizeof("client-secret") - 1),
 		"getInfo response disclosed request secrets");
