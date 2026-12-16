@@ -670,7 +670,7 @@ find_content_length(const char *buffer, const char *headers_end,
 	const char *line = buffer;
 
 	while (line < headers_end) {
-		const char *end = memmem(line, (size_t)(headers_end - line),
+		const char *end = memmem(line, (size_t)(headers_end + 2 - line),
 			"\r\n", 2);
 
 		if (!end)
@@ -714,18 +714,13 @@ prepare_get_info_response(int fd, const char *buffer, size_t length,
 	long parsed_length;
 	int get_info;
 	int corrected = 0;
-	int runtime_available = 0;
+	int runtime_available;
 
 	*prepared_length = length;
 	lock_hooks();
 	state = state_find(fd);
 	get_info = state && state->get_info;
 	unlock_hooks();
-	if (headers_end &&
-	    memmem(buffer, length, "\"activeUser\"", 12))
-		fprintf(stderr,
-			"soloist-credential: response request-tracked=%d\n",
-			get_info);
 	if (!get_info) {
 		if (headers_end && diagnostics_enabled() &&
 		    memmem(buffer, length, "\"activeUser\"", 12))
@@ -782,10 +777,6 @@ prepare_get_info_response(int fd, const char *buffer, size_t length,
 	} else {
 		prepared = NULL;
 	}
-	fprintf(stderr,
-		"soloist-credential: getInfo parsed active=%d length=%zu "
-		"runtime=%d corrected=%d\n", active != NULL, active_length,
-		runtime_available, corrected);
 	if (diagnostics_enabled())
 		fprintf(stderr,
 			"soloist-credential: getInfo response activeUser=%s "
