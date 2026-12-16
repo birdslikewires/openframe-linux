@@ -106,8 +106,10 @@ qemu_binary=$qemu_source/usr/bin/qemu-arm
 	{ echo "Debian qemu-user archive has no /usr/bin/qemu-arm" >&2; exit 1; }
 if [ -z "${OF_SOLOIST_QEMU_ROOT:-}" ]; then
 	file "$qemu_binary" |
-		grep -Eq 'ELF 32-bit .* Intel 80386, .*statically linked' ||
-		{ echo "private qemu-arm is not a statically linked i386 ELF" >&2; exit 1; }
+		grep -Eq 'ELF 32-bit .*Intel 80386' ||
+		{ echo "private qemu-arm is not an i386 ELF" >&2; exit 1; }
+	! readelf -d "$qemu_binary" 2>/dev/null | grep -q '(NEEDED)' ||
+		{ echo "private qemu-arm has dynamic host-library dependencies" >&2; exit 1; }
 fi
 
 qemu_root=$work/qemu-package
