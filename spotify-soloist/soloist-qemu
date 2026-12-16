@@ -52,6 +52,8 @@ done
 # Host-loader variables stay away from qemu. QEMU's -E sets variables only in
 # the guest, where the preload libraries resolve the isolated ARMhf runtime.
 unset LD_PRELOAD LD_LIBRARY_PATH API_KEY APULSE_EXTERNAL_VOLUME
+HOST_CREDENTIAL=$CREDENTIAL
+unset OF_SOLOIST_CREDENTIAL
 APULSE_PLAYBACK_DEVICE=default
 export APULSE_PLAYBACK_DEVICE
 
@@ -74,6 +76,6 @@ esac
 exec "$QEMU" -L "$SYSROOT" \
 	-E "LD_PRELOAD=$CREDENTIAL_SHIM:$SHIM" \
 	-E "LD_LIBRARY_PATH=$ARCHLIB" \
-	-E "OF_SOLOIST_CREDENTIAL=$CREDENTIAL" \
+	-E "OF_SOLOIST_CREDENTIAL=$HOST_CREDENTIAL" \
 	"$LOADER" --library-path "$ARCHLIB" \
 	"$SOLOIST" "$@"
