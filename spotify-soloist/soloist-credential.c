@@ -714,6 +714,7 @@ prepare_get_info_response(int fd, const char *buffer, size_t length,
 	long parsed_length;
 	int get_info;
 	int corrected = 0;
+	int runtime_available = 0;
 
 	*prepared_length = length;
 	lock_hooks();
@@ -754,8 +755,8 @@ prepare_get_info_response(int fd, const char *buffer, size_t length,
 		return NULL;
 	body_length = old_length;
 	active = json_active_user(body, body_length, &active_length);
-	if (active && active_length == 0 && read_runtime_user(runtime_user,
-	    sizeof(runtime_user))) {
+	runtime_available = read_runtime_user(runtime_user, sizeof(runtime_user));
+	if (active && active_length == 0 && runtime_available) {
 		size_t escaped = json_escaped_length(runtime_user);
 		size_t number_space = 32;
 
@@ -781,6 +782,10 @@ prepare_get_info_response(int fd, const char *buffer, size_t length,
 	} else {
 		prepared = NULL;
 	}
+	fprintf(stderr,
+		"soloist-credential: getInfo parsed active=%d length=%zu "
+		"runtime=%d corrected=%d\n", active != NULL, active_length,
+		runtime_available, corrected);
 	if (diagnostics_enabled())
 		fprintf(stderr,
 			"soloist-credential: getInfo response activeUser=%s "
