@@ -1,0 +1,87 @@
+name: build-soloist-debs
+run-name: build Spotify Soloist Debian packages
+
+on:
+  push:
+    branches:
+      - denieuwevorst-spotify-soloist-addon
+    paths:
+      - 'spotify-soloist/**'
+      - 'tests/test_spotify_soloist.sh'
+      - '.github/workflows/build-soloist-debs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install test and package tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y apt-utils dpkg-dev gcc gcc-arm-linux-gnueabihf
+
+      - name: Test Spotify Soloist package
+        run: bash tests/test_spotify_soloist.sh
+
+      - name: Read package version
+        id: version
+        run: |
+          version=$(bash spotify-soloist/version.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build Debian packages
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p out
+          docker run --rm \
+            -v "$PWD:/src" \
+            -w /src \
+            debian:trixie bash -ceu \
+            'apt-get -qq --error-on=any update &&
+             apt-get -qq install -y --no-install-recommends \
+               bash ca-certificates curl coreutils dpkg-dev apt-utils file \
+               gcc-arm-linux-gnueabihf;
+             bash spotify-soloist/build.sh spotify-soloist "$1" /src/out' \
+            _ "$VERSION"
+
+      - name: Validate Debian packages
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          main="out/openframe-spotify-soloist_${VERSION}_i386.deb"
+          runtime="out/openframe-spotify-soloist-armhf-runtime_${VERSION}_all.deb"
+          test -f "$main"
+          test -f "$runtime"
+          dpkg-deb --info "$main"
+          dpkg-deb --contents "$main"
+          dpkg-deb --info "$runtime"
+          dpkg-deb --contents "$runtime"
+          (
+            cd out
+            sha256sum \
+              "openframe-spotify-soloist_${VERSION}_i386.deb" \
+              "openframe-spotify-soloist-armhf-runtime_${VERSION}_all.deb" \
+              > SHA256SUMS
+          )
+          cat out/SHA256SUMS
+
+      - name: Upload Debian packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: openframe-spotify-soloist-${{ steps.version.outputs.version }}
+          path: |
+            out/openframe-spotify-soloist_${{ steps.version.outputs.version }}_i386.deb
+            out/openframe-spotify-soloist-armhf-runtime_${{ steps.version.outputs.version }}_all.deb
+            out/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
