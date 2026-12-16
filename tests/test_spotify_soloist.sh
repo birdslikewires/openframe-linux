@@ -363,7 +363,7 @@ grep -q 'ld-linux-armhf.so.3' < <(dpkg-deb --contents "$arm") ||
 	bad "isolated ARM loader is missing from runtime package"
 ! grep -qE '/(bin/soloist|soloist-armhf)$' <<< "$contents" ||
 	bad "proprietary Soloist binary was packaged"
-grep -q -- '-rw------- .* /etc/openframe-spotify-soloist/api-key' <<< "$contents" ||
+grep -qE -- '-rw------- .* \.?/etc/openframe-spotify-soloist/api-key' <<< "$contents" ||
 	bad "API key conffile is not mode 0600"
 dpkg-deb -x "$main" "$work/extracted"
 ! grep -q '^ConditionPathExists=.*/bin/soloist$' \
