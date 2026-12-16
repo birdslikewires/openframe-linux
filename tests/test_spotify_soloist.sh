@@ -736,7 +736,10 @@ OF_SOLOIST_WRAPPER="$work/soloist-start" \
 	OF_SOLOIST_LOGIN_SEEN="$work/login.seen" \
 	OF_SOLOIST_LOGOUT_SEEN="$work/logout.seen" \
 	OF_SOLOIST_ACQUIRE_LOG="$work/acquire.log" \
-	"$root/spotify-soloist/spotify-soloist-service" >"$work/service.log" 2>&1
+	"$root/spotify-soloist/spotify-soloist-service" >"$work/service.log" 2>&1 || {
+		cat "$work/service.log" >&2
+		bad "service fixture failed"
+	}
 [ "$(wc -l < "$work/start.count")" -eq 1 ] || bad "service did not exec exactly one Soloist"
 grep -qx ensure "$work/acquire.log" || bad "service did not ensure Soloist before launch"
 grep -qx 'API_KEY=unset' "$work/start.env" || bad "API key remained in the service environment"
