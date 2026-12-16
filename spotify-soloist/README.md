@@ -65,11 +65,14 @@ provides a separate `openframe-linux` package while keeping the base image and
 
    Input is not echoed. The key is stored in the root-owned mode-0600 conffile
    `/etc/openframe-spotify-soloist/api-key` and handed to the service as stdin.
-   The service keeps it only in its memory and pipes it to a tiny ARM guest
-   launcher inside the same QEMU process. That launcher appends Soloist's
-   required `--api-key` argument. The host `qemu-arm` argv and environment never
-   contain the key; the preloaded shim then overwrites the guest argument after
-   loading and on the first Pulse API call.
+   The host wrapper reads one line from stdin, unsets any `API_KEY` environment
+   value, and starts the ARM loader, Soloist and shim in one explicit `qemu-arm`
+   process. Soloist requires `--api-key`, so the key is present in the host
+   QEMU command line for the process lifetime even though it is never logged or
+   exported in the environment. Local users with permission to read another
+   process's `/proc/<pid>/cmdline` can therefore observe it. The pinned shim
+   overwrites the guest-side argument after loading and on its first Pulse API
+   call, but cannot alter the host QEMU argv.
 4. The unit is enabled at package install and skips startup until the key is
    non-empty. As soon as it starts, it downloads the official ARM32 archive
    from Spotify's CDN if the binary is absent:
@@ -123,14 +126,15 @@ The wrapper explicitly invokes:
   .../lib/ld-linux-armhf.so.3
   -E LD_PRELOAD=.../shim/libpulse.so.0
   -E LD_LIBRARY_PATH=.../usr/lib/arm-linux-gnueabihf
-  /usr/lib/openframe-spotify-soloist/soloist-launcher
-  /var/lib/openframe-spotify-soloist/bin/soloist <arguments>
+  /var/lib/openframe-spotify-soloist/bin/soloist
+  --api-key <protected-stdin-value> <arguments>
 ```
 
 Host `LD_PRELOAD` and `LD_LIBRARY_PATH` are cleared before exec; the ARM loader
-preloads the ARMhf shim and resolves the isolated ARMhf libasound tree. The
-package conflicts with `qemu-user-binfmt`, so ARM execution never depends on a
-system-wide binfmt registration.
+preloads the ARMhf shim and resolves the isolated ARMhf libasound tree. Soloist
+is passed directly to the ARM loader: no guest `execve` asks the i386 host
+kernel to execute an ARM ELF. The package conflicts with `qemu-user-binfmt`,
+so ARM execution never depends on a system-wide binfmt registration.
 
 The service runs one Soloist/QEMU process with access to the `audio` group. It
 does not start PulseAudio, PipeWire, a sink router, ffmpeg or any second audio

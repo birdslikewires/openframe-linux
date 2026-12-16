@@ -38,21 +38,28 @@ armelf() {
 }
 armelf "$work/soloist"
 armelf "$work/libpulse.so.0"
-armelf "$work/soloist-launcher"
 cat > "$work/qemu" <<'QEMU'
 #!/bin/sh
-printf 'LD_PRELOAD=%s\nLD_LIBRARY_PATH=%s\nAPULSE_PLAYBACK_DEVICE=%s\n' \
+printf 'LD_PRELOAD=%s\nLD_LIBRARY_PATH=%s\nAPULSE_PLAYBACK_DEVICE=%s\nAPI_KEY=%s\n' \
 	"${LD_PRELOAD-unset}" "${LD_LIBRARY_PATH-unset}" \
-	"${APULSE_PLAYBACK_DEVICE-unset}" > "$OF_SOLOIST_QEMU_ENV"
+	"${APULSE_PLAYBACK_DEVICE-unset}" "${API_KEY-unset}" > "$OF_SOLOIST_QEMU_ENV"
 : > "$OF_SOLOIST_QEMU_ARGS"
-for arg; do printf '%s\n' "$arg" >> "$OF_SOLOIST_QEMU_ARGS"; done
+for arg; do
+	printf '%s\n' "$arg" >> "$OF_SOLOIST_QEMU_ARGS"
+	case "$arg" in
+		*/soloist-launcher)
+			echo "simulated host kernel rejected guest execve of ARM launcher" >&2
+			exit 126
+			;;
+	esac
+done
 QEMU
 chmod 0755 "$work/qemu"
-OF_SOLOIST_HOST_ARCH=i386 \
+printf 'direct-qemu-key\n' |
+	OF_SOLOIST_HOST_ARCH=i386 \
 	OF_SOLOIST_QEMU_BIN="$work/qemu" \
 	OF_SOLOIST_SYSROOT="$runtime" \
 	OF_SOLOIST_SHIM="$work/libpulse.so.0" \
-	OF_SOLOIST_LAUNCHER="$work/soloist-launcher" \
 	OF_SOLOIST_BINARY="$work/soloist" \
 	OF_SOLOIST_QEMU_ENV="$work/qemu.env" \
 	OF_SOLOIST_QEMU_ARGS="$work/qemu.args" \
@@ -62,6 +69,7 @@ OF_SOLOIST_HOST_ARCH=i386 \
 
 grep -qx 'LD_PRELOAD=unset' "$work/qemu.env" &&
 	grep -qx 'LD_LIBRARY_PATH=unset' "$work/qemu.env" &&
+grep -qx 'API_KEY=unset' "$work/qemu.env" &&
 	grep -qx 'APULSE_PLAYBACK_DEVICE=default' "$work/qemu.env" ||
 	bad "wrapper environment did not isolate the guest loader and select ALSA default"
 grep -qx -- '-L' "$work/qemu.args" &&
@@ -70,22 +78,24 @@ grep -qx "$loader" "$work/qemu.args" &&
 	grep -qx -- '-E' "$work/qemu.args" &&
 	grep -qx "LD_PRELOAD=$work/libpulse.so.0" "$work/qemu.args" &&
 grep -qx "LD_LIBRARY_PATH=$archlib" "$work/qemu.args" &&
-	grep -qx "$work/soloist-launcher" "$work/qemu.args" ||
+	grep -qx "$work/soloist" "$work/qemu.args" &&
+	grep -qx -- '--api-key' "$work/qemu.args" &&
+	grep -qx 'direct-qemu-key' "$work/qemu.args" &&
+	! grep -q 'soloist-launcher' "$work/qemu.args" ||
 	bad "wrapper did not set the explicit ARM loader/shim preload"
 grep -qx 'Open Frame' "$work/qemu.args" && grep -qx '/state/a space' "$work/qemu.args" ||
 	bad "wrapper did not preserve Soloist arguments"
 if OF_SOLOIST_HOST_ARCH=i386 OF_SOLOIST_QEMU_BIN="$work/qemu" \
 	OF_SOLOIST_SYSROOT="$runtime" OF_SOLOIST_SHIM="$work/libpulse.so.0" \
-	OF_SOLOIST_LAUNCHER="$work/soloist-launcher" OF_SOLOIST_BINARY="$work/soloist" \
+	OF_SOLOIST_BINARY="$work/soloist" \
 	"$root/spotify-soloist/soloist-qemu" --api-key host-visible-key >/dev/null 2>&1; then
-	bad "wrapper accepted an API key in QEMU host arguments"
+	bad "wrapper accepted a caller-supplied API key"
 fi
 
 cp "$work/soloist" "$work/not-arm"
 printf '\003\000' | dd of="$work/not-arm" bs=1 seek=18 conv=notrunc status=none
 if OF_SOLOIST_HOST_ARCH=i386 OF_SOLOIST_QEMU_BIN="$work/qemu" \
 	OF_SOLOIST_SYSROOT="$runtime" OF_SOLOIST_SHIM="$work/libpulse.so.0" \
-	OF_SOLOIST_LAUNCHER="$work/soloist-launcher" \
 	OF_SOLOIST_BINARY="$work/not-arm" \
 	"$root/spotify-soloist/soloist-qemu" --version >"$work/bad.out" 2>&1; then
 	bad "wrapper accepted a non-ARM Soloist ELF"
@@ -96,32 +106,10 @@ cp "$work/libpulse.so.0" "$work/bad-shim"
 printf '\003\000' | dd of="$work/bad-shim" bs=1 seek=18 conv=notrunc status=none
 if OF_SOLOIST_HOST_ARCH=i386 OF_SOLOIST_QEMU_BIN="$work/qemu" \
 	OF_SOLOIST_SYSROOT="$runtime" OF_SOLOIST_SHIM="$work/bad-shim" \
-	OF_SOLOIST_LAUNCHER="$work/soloist-launcher" \
 	OF_SOLOIST_BINARY="$work/soloist" \
 	"$root/spotify-soloist/soloist-qemu" --version >"$work/shim.out" 2>&1; then
 	bad "wrapper accepted a non-ARM shim"
 fi
-
-# Native test of the ARM guest launcher's contract. It is the only side that
-# converts the inherited stdin line to Soloist's required guest argv.
-cc -Os -Wall -Wextra -Werror -o "$work/launcher-test" \
-	"$root/spotify-soloist/soloist-launcher.c"
-cat > "$work/target" <<'TARGET'
-#!/bin/sh
-printf '%s\n' "$@" > "$OF_LAUNCHER_ARGS"
-printf 'API_KEY=%s\n' "${API_KEY-unset}" > "$OF_LAUNCHER_ENV"
-TARGET
-chmod 0755 "$work/target"
-printf 'guest-only-key\n' |
-	API_KEY=must-not-survive \
-	OF_LAUNCHER_ARGS="$work/launcher.args" \
-	OF_LAUNCHER_ENV="$work/launcher.env" \
-	"$work/launcher-test" "$work/target" --device-name 'Open Frame'
-grep -qx -- '--api-key' "$work/launcher.args" &&
-	grep -qx 'guest-only-key' "$work/launcher.args" ||
-	bad "guest launcher did not inject the API key from stdin"
-grep -qx 'API_KEY=unset' "$work/launcher.env" ||
-	bad "guest launcher retained API_KEY in Soloist's environment"
 
 # Acquisition: no network, mocked curl/tar/version boundaries, with a real tar
 # integrity/extraction path. Failed candidates never move the current binary.
@@ -221,8 +209,8 @@ fi
 grep -qi 'exited 10' "$work/expired.out" ||
 	bad "expired version status was not reported"
 
-# Service is one exec; the stdin key is consumed by the guest launcher and never
-# appears in the host wrapper arguments or environment.
+# Service passes one protected stdin key to the direct QEMU wrapper and never
+# places it in the service arguments or environment.
 state=$work/state
 mkdir -p "$state/bin"
 armelf "$state/bin/soloist"
@@ -381,9 +369,10 @@ contents=$(dpkg-deb --contents "$main")
 grep -q 'openframe-spotify-soloist.service' <<< "$contents" &&
 	grep -q 'spotify-soloist-service' <<< "$contents" &&
 	grep -q 'shim/libpulse.so.0' <<< "$contents" &&
-	grep -q 'soloist-launcher' <<< "$contents" &&
 	grep -q 'soloist-acquire' <<< "$contents" ||
 	bad "service or pinned shim is missing from package"
+! grep -q 'soloist-launcher' <<< "$contents" ||
+	bad "obsolete guest launcher was packaged"
 grep -q 'ld-linux-armhf.so.3' < <(dpkg-deb --contents "$arm") ||
 	bad "isolated ARM loader is missing from runtime package"
 ! grep -qE '/(bin/soloist|soloist-armhf)$' <<< "$contents" ||
@@ -404,10 +393,6 @@ done
 	bad "service condition still prevents automatic binary acquisition"
 [ ! -s "$work/extracted/etc/openframe-spotify-soloist/api-key" ] ||
 	bad "package contains an API key"
-launcher=$work/extracted/usr/lib/openframe-spotify-soloist/soloist-launcher
-[ "$(od -An -tx1 -j18 -N2 "$launcher" | tr -d '[:space:]')" = 2800 ] &&
-	[ $(( $(od -An -tu4 -j36 -N4 "$launcher" | tr -d '[:space:]') & 1024 )) -ne 0 ] ||
-	bad "packaged guest launcher is not hard-float ARM32"
 source_revision=$(tr -d '[:space:]' < \
 	"$work/extracted/usr/lib/openframe-spotify-soloist/shim/SOURCE_REVISION")
 [ "$source_revision" = fixture ] || bad "test shim fixture was not packaged"
@@ -417,4 +402,4 @@ grep -q 'c24f3851a097892fddb18171ae7c3201925e339d0827fb45589a02c33944d554' \
 grep -q 'f0924e7a8702c34e12a625908bf1dbfbc3687461' \
 	"$root/spotify-soloist/build.sh" ||
 	bad "production shim source revision is not pinned"
-echo "spotify-soloist: wrapper, single exec, shim pin and package checks pass"
+echo "spotify-soloist: direct QEMU, single exec, shim pin and package checks pass"

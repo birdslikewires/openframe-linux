@@ -30,8 +30,7 @@ mkdir -p "$runtime_source" "$work/debs" "$work/qemu-debs"
 if [ -z "${OF_SOLOIST_RUNTIME_ROOT:-}" ] || [ -z "${OF_SOLOIST_QEMU_ROOT:-}" ]; then
 	apt-get -qq --error-on=any update
 	apt-get -qq install -y --no-install-recommends ca-certificates dpkg-dev \
-		apt-utils curl coreutils gcc-arm-linux-gnueabihf \
-		libc6-dev-armhf-cross >/dev/null
+		apt-utils curl coreutils >/dev/null
 	[ -n "${OF_SOLOIST_RUNTIME_ROOT:-}" ] || dpkg --add-architecture armhf
 	[ -n "${OF_SOLOIST_QEMU_ROOT:-}" ] || dpkg --add-architecture i386
 	apt-get -qq --error-on=any update
@@ -162,8 +161,8 @@ if [ -d "$runtime_source/lib/arm-linux-gnueabihf" ]; then
 	cp -a "$runtime_source/lib/arm-linux-gnueabihf" \
 		"$runtime_root$runtime_prefix/usr/lib/"
 fi
-# The initial loader is explicit. A later guest execve of Soloist resolves its
-# interpreter through QEMU's -L sysroot, so retain Debian's standard /lib layout.
+# The initial loader is explicit. Soloist is passed directly to that ARM loader
+# under QEMU; retain Debian's standard /lib layout for the loader's sysroot.
 expected_loader=$runtime_root$runtime_prefix/lib/ld-linux-armhf.so.3
 if [ ! -f "$expected_loader" ]; then
 	for candidate in \
@@ -214,8 +213,6 @@ install -d "$pkg/DEBIAN" "$pkg/usr/lib/$PKG" \
 install -m 0755 "$here/soloist-qemu" "$pkg/usr/lib/$PKG/soloist-qemu"
 install -m 0755 "$here/soloist-acquire" "$pkg/usr/lib/$PKG/soloist-acquire"
 install -m 0755 "$here/spotify-soloist-service" "$pkg/usr/lib/$PKG/spotify-soloist-service"
-arm-linux-gnueabihf-gcc -Os -s -Wall -Wextra -Werror \
-	-o "$pkg/usr/lib/$PKG/soloist-launcher" "$here/soloist-launcher.c"
 install -m 0644 "$here/openframe-spotify-soloist.service" \
 	"$pkg/usr/lib/systemd/system/openframe-spotify-soloist.service"
 install -m 0755 "$here/of-spotify-soloist" "$pkg/usr/local/sbin/of-spotify-soloist"

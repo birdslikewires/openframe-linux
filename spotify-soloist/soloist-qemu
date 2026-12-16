@@ -1,6 +1,6 @@
 #!/bin/sh
-# Execute the official ARM32 Soloist through qemu-arm. A tiny ARM guest helper
-# reads the API key from stdin, so QEMU's host command line never contains it.
+# Execute the official ARM32 Soloist through qemu-arm and the explicit guest
+# loader. QEMU user mode cannot handle a guest execve without host binfmt.
 
 set -eu
 
@@ -9,7 +9,6 @@ SYSROOT=${OF_SOLOIST_SYSROOT:-/usr/lib/openframe-spotify-soloist/armhf}
 ARCHLIB=$SYSROOT/usr/lib/arm-linux-gnueabihf
 LOADER=${OF_SOLOIST_LOADER:-$SYSROOT/lib/ld-linux-armhf.so.3}
 SHIM=${OF_SOLOIST_SHIM:-/usr/lib/openframe-spotify-soloist/shim/libpulse.so.0}
-LAUNCHER=${OF_SOLOIST_LAUNCHER:-/usr/lib/openframe-spotify-soloist/soloist-launcher}
 SOLOIST=${OF_SOLOIST_BINARY:-/var/lib/openframe-spotify-soloist/bin/soloist}
 HOST_ARCH=${OF_SOLOIST_HOST_ARCH:-}
 
@@ -36,28 +35,24 @@ elf_is_arm32() {
 [ -d "$ARCHLIB" ] || fail "isolated ARMhf library directory is unavailable at $ARCHLIB"
 elf_is_arm32 "$SHIM" ||
 	fail "the Pulse-to-ALSA shim at $SHIM is not a hard-float ARM32 ELF; reinstall the pinned shim package"
-elf_is_arm32 "$LAUNCHER" ||
-	fail "the ARM guest launcher at $LAUNCHER is not a hard-float ARM32 ELF; reinstall openframe-spotify-soloist"
 elf_is_arm32 "$SOLOIST" ||
 	fail "the official Soloist at $SOLOIST is not a little-endian hard-float ARM32 ELF; run 'sudo of-spotify-soloist update'"
 
-# The service's ARM helper is the only code allowed to add this option. A
-# direct wrapper caller must not place the key in qemu-arm's host argv.
+# Callers must provide the key through stdin, never through caller-controlled
+# arguments. The wrapper has to put it in QEMU's guest argv for Soloist.
 for arg; do
 	case "$arg" in
-		--api-key|--api-key=*|-k|-k?*) fail "API keys must be supplied through the root-opened stdin, not qemu-arm arguments" ;;
+		--api-key|--api-key=*|-k|-k?*) fail "API keys must be supplied through the protected stdin, not caller arguments" ;;
 	esac
 done
 
 # Host-loader variables stay away from qemu. QEMU's -E sets the variables only
-# in the guest, where the dynamic loader preloads the ARMhf shim into the
-# helper and again into Soloist after the helper's execve.
+# in the guest, where the dynamic loader preloads the ARMhf shim into Soloist.
 unset LD_PRELOAD LD_LIBRARY_PATH API_KEY APULSE_EXTERNAL_VOLUME
 APULSE_PLAYBACK_DEVICE=default
 export APULSE_PLAYBACK_DEVICE
 
-# A version probe does not need a key or the guest launcher. Keep this path
-# direct so installs and status checks remain non-interactive.
+# A version probe does not need a key. Keep this path non-interactive.
 if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
 	exec "$QEMU" -L "$SYSROOT" \
 		-E "LD_PRELOAD=$SHIM" \
@@ -66,8 +61,21 @@ if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
 		"$SOLOIST" --version
 fi
 
+key=
+if ! IFS= read -r key; then
+	[ -n "$key" ] || fail "API key input is empty"
+fi
+[ -n "$key" ] || fail "API key input must contain a non-empty line"
+LC_ALL=C
+export LC_ALL
+[ "${#key}" -le 4096 ] || fail "API key input exceeds 4096 bytes"
+if IFS= read -r extra; then
+	fail "API key input must contain exactly one line"
+fi
+unset API_KEY
+
 exec "$QEMU" -L "$SYSROOT" \
 	-E "LD_PRELOAD=$SHIM" \
 	-E "LD_LIBRARY_PATH=$ARCHLIB" \
 	"$LOADER" --library-path "$ARCHLIB" \
-	"$LAUNCHER" "$SOLOIST" "$@"
+	"$SOLOIST" --api-key "$key" "$@"
