@@ -30,7 +30,8 @@ mkdir -p "$runtime_source" "$work/debs" "$work/qemu-debs"
 if [ -z "${OF_SOLOIST_RUNTIME_ROOT:-}" ] || [ -z "${OF_SOLOIST_QEMU_ROOT:-}" ]; then
 	apt-get -qq --error-on=any update
 	apt-get -qq install -y --no-install-recommends ca-certificates dpkg-dev \
-		apt-utils curl coreutils >/dev/null
+		apt-utils curl coreutils gcc-arm-linux-gnueabihf \
+		libc6-dev-armhf-cross >/dev/null
 	[ -n "${OF_SOLOIST_RUNTIME_ROOT:-}" ] || dpkg --add-architecture armhf
 	[ -n "${OF_SOLOIST_QEMU_ROOT:-}" ] || dpkg --add-architecture i386
 	apt-get -qq --error-on=any update
