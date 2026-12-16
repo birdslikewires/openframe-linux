@@ -10,9 +10,10 @@ ROOT=/var/lib/openframe-spotify-soloist
 BIN=$ROOT/bin/soloist
 WRAPPER=/usr/lib/openframe-spotify-soloist/soloist-qemu
 ACQUIRE=/usr/lib/openframe-spotify-soloist/soloist-acquire
+CONFIG=/etc/openframe-spotify-soloist/service.env
 
 usage() {
-	echo "Usage: of-spotify-soloist set-api-key | key-info | clear-api-key | update | install-binary ARCHIVE | status | test | restart" >&2
+	echo "Usage: of-spotify-soloist set-api-key | key-info | clear-api-key | set-verbose on|off | update | install-binary ARCHIVE | status | test | restart" >&2
 	exit 2
 }
 
@@ -141,6 +142,24 @@ EOF
 		)
 		printf 'API key: %s bytes, SHA-256 prefix %s\n' "$length" "$fingerprint"
 		;;
+	set-verbose)
+		root_only
+		[ "$#" -eq 2 ] || usage
+		case "$2" in
+			on) verbose=1 ;;
+			off) verbose=0 ;;
+			*) usage ;;
+		esac
+		tmp=$(mktemp "${CONFIG}.new.XXXXXX")
+		trap 'rm -f "$tmp"' EXIT HUP INT TERM
+		printf 'OF_SOLOIST_VERBOSE=%s\n' "$verbose" > "$tmp"
+		chown root:root "$tmp"
+		chmod 0600 "$tmp"
+		mv -f "$tmp" "$CONFIG"
+		trap - EXIT HUP INT TERM
+		restart_now
+		echo "Soloist verbose logging is $2."
+		;;
 	update|download)
 		root_only
 		[ "$#" -eq 1 ] || usage
@@ -154,6 +173,11 @@ EOF
 	status)
 		[ "$#" -eq 1 ] || usage
 		[ -s "$API" ] && echo "API key: configured" || echo "API key: missing"
+		verbose=off
+		[ -r "$CONFIG" ] &&
+			[ "$(sed -n 's/^OF_SOLOIST_VERBOSE=//p' "$CONFIG")" = 1 ] &&
+			verbose=on
+		echo "Soloist verbose logging: $verbose"
 		if [ -f "$BIN" ]; then
 			echo "Soloist binary: $BIN"
 			if version_output=$("$WRAPPER" --version 2>&1); then

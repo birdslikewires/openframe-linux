@@ -220,6 +220,9 @@ install -m 0644 "$here/openframe-spotify-soloist.service" \
 	"$pkg/usr/lib/systemd/system/openframe-spotify-soloist.service"
 install -m 0755 "$here/of-spotify-soloist" "$pkg/usr/local/sbin/of-spotify-soloist"
 install -m 0600 /dev/null "$pkg/etc/openframe-spotify-soloist/api-key"
+printf '%s\n' 'OF_SOLOIST_VERBOSE=0' \
+	> "$pkg/etc/openframe-spotify-soloist/service.env"
+chmod 0600 "$pkg/etc/openframe-spotify-soloist/service.env"
 install -m 0644 "$here/README.md" "$pkg/usr/share/doc/$PKG/README.md"
 install -m 0644 "$here/copyright" "$pkg/usr/share/doc/$PKG/copyright"
 
@@ -256,7 +259,9 @@ install -m 0644 "$shim/LICENSE" "$shim/SOURCE_REVISION" \
 install -m 0755 "$here/postinst" "$pkg/DEBIAN/postinst"
 install -m 0755 "$here/prerm" "$pkg/DEBIAN/prerm"
 install -m 0755 "$here/postrm" "$pkg/DEBIAN/postrm"
-printf '%s\n' /etc/openframe-spotify-soloist/api-key > "$pkg/DEBIAN/conffiles"
+printf '%s\n' \
+	/etc/openframe-spotify-soloist/api-key \
+	/etc/openframe-spotify-soloist/service.env > "$pkg/DEBIAN/conffiles"
 
 size=$(du -sk --apparent-size "$pkg" | cut -f1)
 cat > "$pkg/DEBIAN/control" <<CONTROL

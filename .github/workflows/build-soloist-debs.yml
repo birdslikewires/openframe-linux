@@ -54,6 +54,32 @@ jobs:
              bash spotify-soloist/build.sh spotify-soloist "$1" /src/out' \
             _ "$VERSION"
 
+      - name: Inspect official Soloist CLI
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          probe=$(mktemp -d)
+          trap 'rm -rf "$probe"' EXIT
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            https://soloist-builds.spotifycdn.com/soloist_release_arm32.tar.gz \
+            -o "$probe/soloist.tar.gz"
+          tar -xzf "$probe/soloist.tar.gz" -C "$probe"
+          test -x "$probe/soloist"
+          dpkg-deb -x \
+            "out/openframe-spotify-soloist-armhf-runtime_${VERSION}_all.deb" \
+            "$probe/runtime-package"
+          sysroot="$probe/runtime-package/usr/lib/openframe-spotify-soloist/armhf"
+          loader="$sysroot/lib/ld-linux-armhf.so.3"
+          archlib="$sysroot/usr/lib/arm-linux-gnueabihf"
+          qemu-arm -L "$sysroot" "$loader" --library-path "$archlib" \
+            "$probe/soloist" --version | tee "$probe/version.txt"
+          grep -q '2\.0\.0\.35' "$probe/version.txt"
+          qemu-arm -L "$sysroot" "$loader" --library-path "$archlib" \
+            "$probe/soloist" --help | tee "$probe/help.txt"
+          grep -Eq -- '(^|[[:space:]])-v,? --verbose([[:space:]]|$)' \
+            "$probe/help.txt"
+          ! grep -Eq -- '--debug|--log-level|--trace' "$probe/help.txt"
+
       - name: Validate Debian packages
         env:
           VERSION: ${{ steps.version.outputs.version }}

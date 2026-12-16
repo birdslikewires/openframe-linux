@@ -20,7 +20,9 @@ for script in \
 done
 
 operator_control=$work/of-spotify-soloist
-sed "s#^API=/etc/openframe-spotify-soloist/api-key#API=$work/operator-key#" \
+sed \
+	-e "s#^API=/etc/openframe-spotify-soloist/api-key#API=$work/operator-key#" \
+	-e "s#^CONFIG=/etc/openframe-spotify-soloist/service.env#CONFIG=$work/service.env#" \
 	"$root/spotify-soloist/of-spotify-soloist" > "$operator_control"
 chmod 0755 "$operator_control"
 printf 'diagnostic-fixture\r\n' > "$work/operator-key"
@@ -36,6 +38,25 @@ if "$operator_control" key-info >"$work/key-info.out" 2>&1; then
 fi
 grep -q 'NUL or embedded line break' "$work/key-info.out" ||
 	bad "key-info did not explain the invalid credential"
+mkdir -p "$work/operator-bin"
+cat > "$work/operator-bin/id" <<'ID'
+#!/bin/sh
+echo 0
+ID
+cat > "$work/operator-bin/chown" <<'CHOWN'
+#!/bin/sh
+exit 0
+CHOWN
+cat > "$work/operator-bin/systemctl" <<'SYSTEMCTL'
+#!/bin/sh
+exit 0
+SYSTEMCTL
+chmod 0755 "$work/operator-bin/"*
+PATH="$work/operator-bin:$PATH" "$operator_control" set-verbose on
+[ "$(cat "$work/service.env")" = 'OF_SOLOIST_VERBOSE=1' ] ||
+	bad "set-verbose did not persist the supported verbose setting"
+[ "$(stat -c %a "$work/service.env")" = 600 ] ||
+	bad "set-verbose did not protect its environment file"
 
 # ARM32 wrapper: exact guest loader, pinned shim preload, ALSA default and argv.
 runtime=$work/armhf
@@ -318,6 +339,7 @@ OF_SOLOIST_WRAPPER="$work/soloist-start" \
 	OF_SOLOIST_STATE_DIR="$state" \
 	OF_SOLOIST_PLAYER_NAME="$work/player-name" \
 	OF_SOLOIST_CREDENTIAL=/run/credentials/openframe-spotify-soloist.service/soloist-api-key \
+	OF_SOLOIST_VERBOSE=1 \
 	OF_SOLOIST_START_ENV="$work/start.env" \
 	OF_SOLOIST_START_ARGS="$work/start.args" \
 	OF_SOLOIST_START_COUNT="$work/start.count" \
@@ -330,6 +352,8 @@ grep -qx 'OF_SOLOIST_CREDENTIAL=/run/credentials/openframe-spotify-soloist.servi
 	"$work/start.env" || bad "service did not pass the credential path"
 grep -qx 'Kitchen Frame' "$work/start.args" ||
 	bad "service did not pass the OpenFrame name"
+grep -qx -- '--verbose' "$work/start.args" ||
+	bad "service did not pass the supported verbose option"
 ! grep -q 'private-test-key' "$work/service.log" || bad "API key appeared in service logs"
 ! grep -q 'soloist-api-key-value' "$work/start.args" ||
 	bad "credential contents appeared in service arguments"
@@ -456,6 +480,8 @@ grep -q 'ld-linux-armhf.so.3' < <(dpkg-deb --contents "$arm") ||
 	bad "proprietary Soloist binary was packaged"
 grep -qE -- '-rw------- .* \.?/etc/openframe-spotify-soloist/api-key' <<< "$contents" ||
 	bad "API key conffile is not mode 0600"
+grep -qE -- '-rw------- .* \.?/etc/openframe-spotify-soloist/service.env' <<< "$contents" ||
+	bad "verbose environment conffile is not mode 0600"
 dpkg-deb -x "$main" "$work/extracted"
 for script in \
 	"$work/extracted/usr/lib/openframe-spotify-soloist/soloist-qemu" \
@@ -474,11 +500,17 @@ grep -q '^LoadCredential=soloist-api-key:/etc/openframe-spotify-soloist/api-key$
 grep -q '^Environment=OF_SOLOIST_CREDENTIAL=%d/soloist-api-key$' \
 	"$work/extracted/usr/lib/systemd/system/openframe-spotify-soloist.service" ||
 	bad "service does not expose only the credential path"
+grep -q '^EnvironmentFile=-/etc/openframe-spotify-soloist/service.env$' \
+	"$work/extracted/usr/lib/systemd/system/openframe-spotify-soloist.service" ||
+	bad "service does not read the protected verbose setting"
 ! grep -q '^StandardInput=' \
 	"$work/extracted/usr/lib/systemd/system/openframe-spotify-soloist.service" ||
 	bad "service still streams the API key over stdin"
 [ ! -s "$work/extracted/etc/openframe-spotify-soloist/api-key" ] ||
 	bad "package contains an API key"
+[ "$(cat "$work/extracted/etc/openframe-spotify-soloist/service.env")" = \
+	'OF_SOLOIST_VERBOSE=0' ] ||
+	bad "package did not default verbose logging to off"
 credential_shim=$work/extracted/usr/lib/openframe-spotify-soloist/shim/libsoloist-credential.so.0
 [ "$(od -An -tx1 -j18 -N2 "$credential_shim" | tr -d '[:space:]')" = 2800 ] &&
 	[ $(( $(od -An -tu4 -j36 -N4 "$credential_shim" | tr -d '[:space:]') & 1024 )) -ne 0 ] ||

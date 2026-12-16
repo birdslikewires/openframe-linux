@@ -14,6 +14,7 @@ StateDirectory=openframe-spotify-soloist
 RuntimeDirectory=openframe-spotify-soloist
 UMask=0077
 LoadCredential=soloist-api-key:/etc/openframe-spotify-soloist/api-key
+EnvironmentFile=-/etc/openframe-spotify-soloist/service.env
 ExecStart=/bin/bash /usr/lib/openframe-spotify-soloist/spotify-soloist-service
 Restart=on-failure
 RestartSec=60

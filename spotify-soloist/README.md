@@ -195,10 +195,44 @@ Only after the candidate is ready does it atomically replace the binary,
 keep one `.bak`, and restart the service if it was active.
 
 `sudo of-spotify-soloist status` reports key presence, Soloist's own version
-output and systemd state without printing the key. `sudo of-spotify-soloist
+output, verbose setting and systemd state without printing the key.
+`sudo of-spotify-soloist
 test` checks QEMU, loader, ARM architecture and shim loading startup. A trusted
 official local archive can be checked and installed with
 `sudo of-spotify-soloist install-binary /path/to/archive`.
+
+## Verbose logging
+
+Soloist 2.0 documents one diagnostic option: `-v` / `--verbose`. It does not
+document `--debug`, a selectable log level, tracing, or a verbosity environment
+variable. Enable its supported verbose path with:
+
+```sh
+sudo of-spotify-soloist set-verbose on
+sudo journalctl -u openframe-spotify-soloist.service -f
+```
+
+Disable it after diagnosis:
+
+```sh
+sudo of-spotify-soloist set-verbose off
+```
+
+The command writes only
+`OF_SOLOIST_VERBOSE=0` or `1` to the root-owned mode-0600
+`/etc/openframe-spotify-soloist/service.env`, and the unit reads it through
+systemd `EnvironmentFile`. The file contains no credential. A temporary drop-in
+can also set `Environment=OF_SOLOIST_VERBOSE=1`, but the operator command keeps
+the setting inspectable and avoids unrelated unit overrides.
+
+Verbose output can include account/device identifiers, Spotify track/context
+URIs, network/backend errors and session state. Treat an unredacted journal as
+sensitive even though the package does not print the API key. Capture only a
+short interval, keep the file mode 0600, and do not post it publicly:
+
+```sh
+sudo sh -c 'umask 077; journalctl -u openframe-spotify-soloist.service --since "-10 min" > /root/soloist-debug.log'
+```
 
 If a running build exits with status 10 (expired), the service performs one
 automatic refresh. It records that exact binary hash before the attempt; if

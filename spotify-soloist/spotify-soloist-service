@@ -12,6 +12,16 @@ PLAYER_NAME=${OF_SOLOIST_PLAYER_NAME:-/etc/openframe/player-name}
 BIN=$STATE/bin/soloist
 REFRESH_MARKER=$STATE/expiry-refresh.sha256
 CHILD=""
+EXTRA_ARGS=()
+
+case "${OF_SOLOIST_VERBOSE:-0}" in
+	0) ;;
+	1) EXTRA_ARGS+=(--verbose) ;;
+	*)
+		echo "openframe-spotify-soloist: OF_SOLOIST_VERBOSE must be 0 or 1" >&2
+		exit 78
+		;;
+esac
 
 cleanup() {
 	status=$?
@@ -43,6 +53,7 @@ fi
 
 run_soloist() {
 	OF_SOLOIST_BINARY="$BIN" "$SOLOIST" \
+		"${EXTRA_ARGS[@]}" \
 		--device-name "$DEVICE_NAME" \
 		--data-dir "$STATE/data" \
 		--cache-dir "$STATE/cache" \
