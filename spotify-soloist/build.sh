@@ -30,7 +30,8 @@ if [ -n "${OF_SOLOIST_RUNTIME_ROOT:-}" ]; then
 else
 	apt-get -qq --error-on=any update
 	apt-get -qq install -y --no-install-recommends ca-certificates dpkg-dev \
-		apt-utils file curl coreutils gcc-arm-linux-gnueabihf >/dev/null
+		apt-utils file curl coreutils gcc-arm-linux-gnueabihf \
+		libc6-dev-armhf-cross >/dev/null
 	dpkg --add-architecture armhf
 	apt-get -qq --error-on=any update
 	apt-get -y --download-only --no-install-recommends \
