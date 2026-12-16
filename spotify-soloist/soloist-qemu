@@ -10,7 +10,7 @@ ARCHLIB=$SYSROOT/usr/lib/arm-linux-gnueabihf
 LOADER=${OF_SOLOIST_LOADER:-$SYSROOT/lib/ld-linux-armhf.so.3}
 SHIM=${OF_SOLOIST_SHIM:-/usr/lib/openframe-spotify-soloist/shim/libpulse.so.0}
 LAUNCHER=${OF_SOLOIST_LAUNCHER:-/usr/lib/openframe-spotify-soloist/soloist-launcher}
-SOLOIST=${OF_SOLOIST_BINARY:-/var/lib/openframe-spotify-soloist/soloist-armhf}
+SOLOIST=${OF_SOLOIST_BINARY:-/var/lib/openframe-spotify-soloist/bin/soloist}
 HOST_ARCH=${OF_SOLOIST_HOST_ARCH:-}
 
 fail() {
@@ -39,7 +39,7 @@ elf_is_arm32 "$SHIM" ||
 elf_is_arm32 "$LAUNCHER" ||
 	fail "the ARM guest launcher at $LAUNCHER is not a hard-float ARM32 ELF; reinstall openframe-spotify-soloist"
 elf_is_arm32 "$SOLOIST" ||
-	fail "the official Soloist at $SOLOIST is not a little-endian hard-float ARM32 ELF; install the ARM32 archive"
+	fail "the official Soloist at $SOLOIST is not a little-endian hard-float ARM32 ELF; run 'sudo of-spotify-soloist update'"
 
 # The service's ARM helper is the only code allowed to add this option. A
 # direct wrapper caller must not place the key in qemu-arm's host argv.

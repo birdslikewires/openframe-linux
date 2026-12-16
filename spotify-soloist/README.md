@@ -53,39 +53,39 @@ provides a separate `openframe-linux` package while keeping the base image and
    packages and their transitive dependencies with Debian Trixie apt, records
    their versions/checksums/copyrights, then installs that ARMhf library tree in
    an isolated sysroot. `qemu-user` is a normal i386 Debian dependency.
-3. Install the official Linux ARM32 Soloist. The proprietary executable is
-   never downloaded or included in package construction:
-
-   ```sh
-   sudo of-spotify-soloist download
-   ```
-
-   For a trusted local official archive:
-
-   ```sh
-   sudo of-spotify-soloist install-binary /path/to/soloist_release_arm32.tar.gz
-   ```
-
-   The archive must contain exactly one top-level `soloist`, be a
-   little-endian 32-bit ARM ELF, and run `soloist --version` through the
-   isolated QEMU loader/shim before atomic replacement. One previous binary is
-   retained as `soloist-armhf.previous`.
-4. Enter the private API key:
+3. Enter the private API key:
 
    ```sh
    sudo of-spotify-soloist set-api-key
    ```
 
-   Input is not echoed.    The key is stored in the root-owned mode-0600 conffile
+   Input is not echoed. The key is stored in the root-owned mode-0600 conffile
    `/etc/openframe-spotify-soloist/api-key` and handed to the service as stdin.
-      A tiny ARM guest launcher, inside the same qemu process, is the only code
-      that reads stdin and appends Soloist's required `--api-key` argument. The
-      host `qemu-arm` argv therefore never contains the key. The preloaded shim
-      then overwrites the guest argument after loading and on the first Pulse API
-      call. `API_KEY` is never an inherited environment variable.
-5. The unit is enabled at package install. Its `Condition` checks skip startup
-   until both key and binary exist; either installer command starts it once
-   both are ready.
+   The service keeps it only in its memory and pipes it to a tiny ARM guest
+   launcher inside the same QEMU process. That launcher appends Soloist's
+   required `--api-key` argument. The host `qemu-arm` argv and environment never
+   contain the key; the preloaded shim then overwrites the guest argument after
+   loading and on the first Pulse API call.
+4. The unit is enabled at package install and skips startup until the key is
+   non-empty. As soon as it starts, it downloads the official ARM32 archive
+   from Spotify's CDN if the binary is absent:
+
+   ```text
+   https://soloist-builds.spotifycdn.com/soloist_release_arm32.tar.gz
+   ```
+
+   The proprietary executable is never packaged, cached in the repository or
+   redistributed here; the device acquires it directly from Spotify and it
+   remains under Spotify's licence. The downloader uses HTTP/1.1 with retries,
+   lists the archive, extracts only the unique top-level `soloist`, verifies a
+   little-endian ARMhf EABI5 ELF and runs `--version` through the real QEMU
+   loader/shim path before any replacement.
+
+   A validated build is installed atomically at
+   `/var/lib/openframe-spotify-soloist/bin/soloist`. Staging is under
+   `/var/lib/openframe-spotify-soloist/staging`; the previous binary is kept as
+   `/var/lib/openframe-spotify-soloist/bin/soloist.bak`. A corrupt, expired or
+   wrong-architecture download leaves the current binary untouched.
 
 The Connect target name is the OpenFrame music name in
 `/etc/openframe/player-name`, falling back to `OpenFrame`.
@@ -119,7 +119,7 @@ qemu-arm -L /usr/lib/openframe-spotify-soloist/armhf
   -E LD_PRELOAD=.../shim/libpulse.so.0
   -E LD_LIBRARY_PATH=.../usr/lib/arm-linux-gnueabihf
   /usr/lib/openframe-spotify-soloist/soloist-launcher
-  /var/lib/openframe-spotify-soloist/soloist-armhf <arguments>
+  /var/lib/openframe-spotify-soloist/bin/soloist <arguments>
 ```
 
 Host `LD_PRELOAD` and `LD_LIBRARY_PATH` are cleared before exec; the ARM loader
@@ -153,23 +153,37 @@ Spotify Soloist builds expire about 90 days after their build timestamp.
 Refresh it with:
 
 ```sh
-sudo of-spotify-soloist download
+sudo of-spotify-soloist update
 ```
+
+The manual update downloads and validates before stopping a running service.
+Only after the candidate is ready does it atomically replace the binary,
+keep one `.bak`, and restart the service if it was active.
 
 `sudo of-spotify-soloist status` reports key presence, Soloist's own version
 output and systemd state without printing the key. `sudo of-spotify-soloist
-test` checks QEMU, loader, ARM architecture and shim loading startup.
+test` checks QEMU, loader, ARM architecture and shim loading startup. A trusted
+official local archive can be checked and installed with
+`sudo of-spotify-soloist install-binary /path/to/archive`.
 
-Package upgrades preserve the operator's binary and key. The separate shim
-and ARM runtime change only with package updates.
+If a running build exits with status 10 (expired), the service performs one
+automatic refresh. It records that exact binary hash before the attempt; if
+the CDN still serves the same expired build, later service starts do not
+repeat the download until a manual update or a changed binary. Package
+upgrades preserve the operator's binary and key. The separate shim and ARM
+runtime change only with package updates.
 
 ## Troubleshooting
 
 - `API key: missing`: run `sudo of-spotify-soloist set-api-key`.
-- `Soloist binary: missing`: run `download` or `install-binary`.
-- `not a little-endian 32-bit ARM ELF`: the ARM32 archive is required, not
+- `Soloist binary: will be acquired automatically`: set the API key and start
+  the service, or run `sudo of-spotify-soloist update`.
+- First download failure: inspect the journal for the `soloist-acquire` error.
+  The service retries at one-minute intervals with a five-start/15-minute
+  systemd limit, so a network or CDN outage does not hammer the endpoint.
+- `not a little-endian hard-float ARM32 ELF`: the ARMhf archive is required, not
   x86_64 or arm64.
-- `shim ... is not a 32-bit ARM ELF`: reinstall the package; the QEMU guest and
+- `shim ... is not a hard-float ARM32 ELF`: reinstall the package; the QEMU guest and
   shim architectures must both be ARM hard-float.
 - Loader/libasound failure: reinstall
   `openframe-spotify-soloist-armhf-runtime` and run the package test command.
@@ -196,8 +210,9 @@ and ARM runtime change only with package updates.
 sudo apt remove openframe-spotify-soloist
 ```
 
-Removal stops/disables the service while retaining the operator binary and
-protected key for reinstall. Purge erases both:
+Removal stops/disables the service while retaining the operator-acquired
+binary, `.bak`, staging data and protected key for reinstall. Purge erases
+them:
 
 ```sh
 sudo apt purge openframe-spotify-soloist

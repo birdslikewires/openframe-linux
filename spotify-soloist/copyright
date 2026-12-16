@@ -3,6 +3,7 @@ Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Files: usr/lib/openframe-spotify-soloist/spotify-soloist-service
  usr/lib/openframe-spotify-soloist/soloist-qemu
  usr/lib/openframe-spotify-soloist/soloist-launcher
+ usr/lib/openframe-spotify-soloist/soloist-acquire
  usr/lib/systemd/system/openframe-spotify-soloist.service
  usr/local/sbin/of-spotify-soloist
  usr/share/doc/openframe-spotify-soloist/README.md

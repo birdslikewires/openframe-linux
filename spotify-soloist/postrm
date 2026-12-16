@@ -9,7 +9,9 @@ case "${1:-}" in
 esac
 
 if [ "${1:-}" = purge ]; then
-	rm -rf /etc/openframe-spotify-soloist /var/lib/openframe-spotify-soloist
+	rm -rf /etc/openframe-spotify-soloist \
+		/var/lib/openframe-spotify-soloist \
+		/var/lib/private/openframe-spotify-soloist
 fi
 
 exit 0

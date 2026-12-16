@@ -7,9 +7,12 @@ case "${1:-}" in
 		[ -e /etc/openframe-spotify-soloist/api-key ] ||
 			install -o root -g root -m 0600 /dev/null /etc/openframe-spotify-soloist/api-key
 		install -d -o root -g root -m 0755 /var/lib/openframe-spotify-soloist
+		install -d -o root -g root -m 0755 \
+			/var/lib/openframe-spotify-soloist/bin \
+			/var/lib/openframe-spotify-soloist/staging
 		systemctl daemon-reload 2>/dev/null || true
-		# Enable at boot, but the unit's conditions skip it until both the protected
-		# key and the operator-installed binary exist.
+		# Enable at boot. The unit waits for a protected key; its supervisor acquires
+		# the official binary before starting Soloist.
 		systemctl enable --quiet openframe-spotify-soloist.service 2>/dev/null || true
 		systemctl restart openframe-spotify-soloist.service 2>/dev/null || true
 		;;

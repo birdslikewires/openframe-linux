@@ -1,12 +1,34 @@
 #!/bin/bash
-# The root-opened API-key file is inherited on stdin. It is read only by the
-# ARM guest launcher, never placed in a shell variable or host QEMU argv.
+# Acquire Soloist before launch, run one qemu-arm child, and refresh once if the
+# official binary expires. The protected key stays in memory and stdin, never
+# in qemu-arm's host arguments or environment.
 
 set -u
 
 SOLOIST=${OF_SOLOIST_WRAPPER:-/usr/lib/openframe-spotify-soloist/soloist-qemu}
-STATE=${OF_SOLOIST_STATE_DIR:-/var/lib/openframe-spotify-soloist/state}
+ACQUIRE=${OF_SOLOIST_ACQUIRE:-/usr/lib/openframe-spotify-soloist/soloist-acquire}
+STATE=${OF_SOLOIST_STATE_DIR:-/var/lib/openframe-spotify-soloist}
 PLAYER_NAME=${OF_SOLOIST_PLAYER_NAME:-/etc/openframe/player-name}
+BIN=$STATE/bin/soloist
+REFRESH_MARKER=$STATE/expiry-refresh.sha256
+CHILD=""
+
+cleanup() {
+	status=$?
+	trap - EXIT TERM INT
+	[ -n "$CHILD" ] && kill "$CHILD" 2>/dev/null
+	[ -n "$CHILD" ] && wait "$CHILD" 2>/dev/null
+	exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
+IFS= read -r API_KEY || true
+if [ -z "$API_KEY" ]; then
+	echo "openframe-spotify-soloist: API key is empty; run sudo of-spotify-soloist set-api-key" >&2
+	exit 78
+fi
 
 DEVICE_NAME=OpenFrame
 if [ -r "$PLAYER_NAME" ]; then
@@ -15,11 +37,58 @@ if [ -r "$PLAYER_NAME" ]; then
 	[ -n "$DEVICE_NAME" ] || DEVICE_NAME=OpenFrame
 fi
 
-mkdir -p "$STATE/data" "$STATE/cache"
-chmod 0700 "$STATE/data" "$STATE/cache"
+mkdir -p "$STATE/bin" "$STATE/staging" "$STATE/data" "$STATE/cache"
+chmod 0700 "$STATE/bin" "$STATE/staging" "$STATE/data" "$STATE/cache"
 
-exec env -u API_KEY "$SOLOIST" \
-	--device-name "$DEVICE_NAME" \
-	--data-dir "$STATE/data" \
-	--cache-dir "$STATE/cache" \
-	--ws 127.0.0.1:9878
+echo "openframe-spotify-soloist: ensuring the official ARM32 Soloist binary is installed"
+if ! OF_SOLOIST_ROOT="$STATE" "$ACQUIRE" ensure; then
+	echo "openframe-spotify-soloist: first acquisition failed; Soloist was not started" >&2
+	echo "openframe-spotify-soloist: check network access to soloist-builds.spotifycdn.com and run 'sudo of-spotify-soloist update'" >&2
+	exit 75
+fi
+
+run_soloist() {
+	printf '%s\n' "$API_KEY" |
+		OF_SOLOIST_BINARY="$BIN" "$SOLOIST" \
+			--device-name "$DEVICE_NAME" \
+			--data-dir "$STATE/data" \
+			--cache-dir "$STATE/cache" \
+			--ws 127.0.0.1:9878 &
+	CHILD=$!
+	wait "$CHILD"
+	status=$?
+	CHILD=""
+	return "$status"
+}
+
+run_soloist
+status=$?
+if [ "$status" -ne 10 ]; then
+	echo "openframe-spotify-soloist: Soloist exited with status $status" >&2
+	exit "$status"
+fi
+
+echo "openframe-spotify-soloist: Soloist exited 10 because its build expired; attempting one update"
+current_hash=$(sha256sum "$BIN" | awk '{print $1}')
+last_refresh=$(cat "$REFRESH_MARKER" 2>/dev/null || true)
+if [ "$last_refresh" = "$current_hash" ]; then
+	echo "openframe-spotify-soloist: this exact binary already failed an automatic refresh; refusing another CDN update" >&2
+	echo "openframe-spotify-soloist: run 'sudo of-spotify-soloist update' after the official CDN build is refreshed" >&2
+	exit 75
+fi
+printf '%s\n' "$current_hash" > "$REFRESH_MARKER"
+if ! OF_SOLOIST_ROOT="$STATE" "$ACQUIRE" install; then
+	echo "openframe-spotify-soloist: expired-build refresh failed; the current binary remains in place" >&2
+	exit 75
+fi
+rm -f "$REFRESH_MARKER"
+
+echo "openframe-spotify-soloist: refresh installed; starting Soloist once"
+run_soloist
+status=$?
+if [ "$status" -eq 10 ]; then
+	sha256sum "$BIN" | awk '{print $1}' > "$REFRESH_MARKER"
+	echo "openframe-spotify-soloist: the refreshed CDN build is still expired; automatic retries are disabled" >&2
+	exit 75
+fi
+exit "$status"

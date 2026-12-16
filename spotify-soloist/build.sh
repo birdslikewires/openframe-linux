@@ -120,6 +120,7 @@ install -d "$pkg/DEBIAN" "$pkg/usr/lib/$PKG" \
 	"$pkg/usr/lib/systemd/system" "$pkg/usr/local/sbin" \
 	"$pkg/etc/openframe-spotify-soloist" "$pkg/usr/share/doc/$PKG"
 install -m 0755 "$here/soloist-qemu" "$pkg/usr/lib/$PKG/soloist-qemu"
+install -m 0755 "$here/soloist-acquire" "$pkg/usr/lib/$PKG/soloist-acquire"
 install -m 0755 "$here/spotify-soloist-service" "$pkg/usr/lib/$PKG/spotify-soloist-service"
 arm-linux-gnueabihf-gcc -Os -s -Wall -Wextra -Werror \
 	-o "$pkg/usr/lib/$PKG/soloist-launcher" "$here/soloist-launcher.c"
@@ -131,17 +132,23 @@ install -m 0644 "$here/README.md" "$pkg/usr/share/doc/$PKG/README.md"
 install -m 0644 "$here/copyright" "$pkg/usr/share/doc/$PKG/copyright"
 
 shim_archive=${OF_SOLOIST_SHIM_ARCHIVE:-$work/$SHIM_ARCHIVE}
-if [ "$shim_archive" = "$work/$SHIM_ARCHIVE" ]; then
+# The unit test sets SHIM_TEST_FIXTURE with a generated local archive so that
+# its package checks stay network-free. Release builds never set this variable
+# and always verify the published archive, ELF hash and source revision.
+if [ -z "${OF_SOLOIST_SHIM_TEST_FIXTURE:-}" ] && [ "$shim_archive" = "$work/$SHIM_ARCHIVE" ]; then
 	curl --proto '=https' --tlsv1.2 -fsSL "$SHIM_URL" -o "$shim_archive"
 fi
-printf '%s  %s\n' "$SHIM_SHA256" "$shim_archive" | sha256sum -c - >/dev/null
 shim=$work/shim
 mkdir -p "$shim"
+[ -f "$shim_archive" ] || { echo "shim archive is unavailable: $shim_archive" >&2; exit 1; }
 tar -xzf "$shim_archive" -C "$shim"
-test "$(tr -d '[:space:]' < "$shim/SOURCE_REVISION")" = "$SHIM_REVISION" ||
-	{ echo "ARMhf shim source revision changed" >&2; exit 1; }
-test "$(sha256sum "$shim/libpulse.so.0" | awk '{print $1}')" = "$SHIM_ELF_SHA256" ||
-	{ echo "ARMhf shim ELF checksum changed" >&2; exit 1; }
+if [ -z "${OF_SOLOIST_SHIM_TEST_FIXTURE:-}" ]; then
+	printf '%s  %s\n' "$SHIM_SHA256" "$shim_archive" | sha256sum -c - >/dev/null
+	test "$(tr -d '[:space:]' < "$shim/SOURCE_REVISION")" = "$SHIM_REVISION" ||
+		{ echo "ARMhf shim source revision changed" >&2; exit 1; }
+	test "$(sha256sum "$shim/libpulse.so.0" | awk '{print $1}')" = "$SHIM_ELF_SHA256" ||
+		{ echo "ARMhf shim ELF checksum changed" >&2; exit 1; }
+fi
 [ "$(od -An -tx1 -N4 "$shim/libpulse.so.0" | tr -d '[:space:]')" = 7f454c46 ] &&
 [ "$(od -An -tx1 -j4 -N1 "$shim/libpulse.so.0" | tr -d '[:space:]')" = 01 ] &&
 [ "$(od -An -tx1 -j5 -N1 "$shim/libpulse.so.0" | tr -d '[:space:]')" = 01 ] &&
@@ -166,13 +173,14 @@ Section: sound
 Priority: optional
 Maintainer: OpenFrame <andy@dvsn.net>
 Installed-Size: $size
-Depends: $RUNTIME_PKG (= $version), qemu-user, curl, ca-certificates, file, alsa-utils
+Depends: $RUNTIME_PKG (= $version), qemu-user, curl, ca-certificates, tar, file, alsa-utils
 Breaks: qemu-user-binfmt
 Homepage: https://github.com/foonerd/alsa_soloist_connect
 Description: Spotify Connect directly on OpenFrame ALSA audio
- Runs one operator-installed ARM32 Spotify Soloist executable through qemu-arm
- with a pinned ARMhf libpulse-to-ALSA shim. Output goes through OpenFrame's
- existing ALSA default. No PulseAudio, PipeWire, Lyrion, ffmpeg or relay runs.
+ Acquires and runs one official ARM32 Spotify Soloist executable through
+ qemu-arm with a pinned ARMhf libpulse-to-ALSA shim. Output goes through
+ OpenFrame's existing ALSA default. No PulseAudio, PipeWire, Lyrion, ffmpeg
+ or relay runs.
 CONTROL
 
 mkdir -p "$out"

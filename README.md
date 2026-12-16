@@ -129,12 +129,13 @@ An OpenFrame 2 with a Broadcom Crystal HD decoder card in its mini PCIe slot can
 
 ## Spotify Soloist
 
-The optional `openframe-spotify-soloist` system add-on runs one official ARM32
-Soloist executable through `qemu-arm` and an isolated ARMhf libpulse-to-ALSA
-shim. Audio goes directly through OpenFrame's existing `/etc/asound.conf`
-default, with no PulseAudio/PipeWire daemon, Lyrion plugin, ffmpeg or relay.
-Setup, the protected API key, binary expiry/update handling and troubleshooting
-are in [spotify-soloist/README.md](spotify-soloist/README.md).
+The optional `openframe-spotify-soloist` system add-on acquires the official
+ARM32 Soloist executable from Spotify and runs it through `qemu-arm` with an
+isolated ARMhf libpulse-to-ALSA shim. Audio goes directly through OpenFrame's
+existing `/etc/asound.conf` default, with no PulseAudio/PipeWire daemon,
+Lyrion plugin, ffmpeg or relay. Setup, the protected API key, automatic first
+start, expiry updates and troubleshooting are in
+[spotify-soloist/README.md](spotify-soloist/README.md).
 
 ## Scripts
 

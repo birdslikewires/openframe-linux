@@ -10,6 +10,7 @@ bad() { echo "spotify-soloist: $*" >&2; exit 1; }
 
 for script in \
 	"$root/spotify-soloist/soloist-qemu" \
+	"$root/spotify-soloist/soloist-acquire" \
 	"$root/spotify-soloist/spotify-soloist-service" \
 	"$root/spotify-soloist/of-spotify-soloist" \
 	"$root/spotify-soloist/build.sh" \
@@ -118,11 +119,116 @@ grep -qx -- '--api-key' "$work/launcher.args" &&
 grep -qx 'API_KEY=unset' "$work/launcher.env" ||
 	bad "guest launcher retained API_KEY in Soloist's environment"
 
+# Acquisition: no network, mocked curl/tar/version boundaries, with a real tar
+# integrity/extraction path. Failed candidates never move the current binary.
+acq=$work/acquire
+mkdir -p "$acq/fake" "$acq/archive" "$acq/root/bin" "$acq/root/staging"
+cat > "$acq/fake/curl" <<'CURL'
+#!/bin/sh
+[ "${OF_TEST_CURL_FAIL:-0}" -eq 0 ] || exit 22
+out=
+while [ "$#" -gt 0 ]; do
+	if [ "$1" = --output ]; then out=$2; shift 2; else shift; fi
+done
+[ -n "$out" ] || exit 2
+cp "$OF_TEST_ARCHIVE" "$out"
+CURL
+cat > "$acq/fake/tar" <<'TAR'
+#!/bin/sh
+[ "${OF_TEST_TAR_FAIL:-0}" -eq 0 ] || exit 2
+exec /usr/bin/tar "$@"
+TAR
+cat > "$acq/fake/version" <<'VERSION'
+#!/bin/sh
+[ "$1" = --version ] || exit 2
+echo "Spotify Soloist 1.3.10 build $(date +%s)"
+exit "${OF_TEST_VERSION_STATUS:-0}"
+VERSION
+chmod 0755 "$acq/fake/curl" "$acq/fake/tar" "$acq/fake/version"
+armelf "$acq/archive/soloist"
+tar -C "$acq/archive" -czf "$acq/valid.tar.gz" soloist
+printf 'previous-known-good\n' > "$acq/root/bin/soloist"
+chmod 0755 "$acq/root/bin/soloist"
+acq_env=(
+	OF_SOLOIST_ROOT="$acq/root"
+	OF_SOLOIST_CURL_BIN="$acq/fake/curl"
+	OF_SOLOIST_TAR_BIN="$acq/fake/tar"
+	OF_SOLOIST_WRAPPER="$acq/fake/version"
+	OF_TEST_ARCHIVE="$acq/valid.tar.gz"
+)
+mkdir -p "$acq/fresh"
+fresh_staged=$(env "${acq_env[@]}" OF_SOLOIST_ROOT="$acq/fresh" \
+	"$root/spotify-soloist/soloist-acquire" ensure)
+[ -z "$fresh_staged" ] && [ -f "$acq/fresh/bin/soloist" ] ||
+	bad "first-start ensure did not acquire Soloist"
+
+staged=$(env "${acq_env[@]}" \
+	"$root/spotify-soloist/soloist-acquire" stage)
+[ -f "$staged" ] || bad "valid acquisition did not leave a staged Soloist"
+env "${acq_env[@]}" \
+	"$root/spotify-soloist/soloist-acquire" install-staged "$staged"
+cmp -s "$acq/root/bin/soloist.bak" <(printf 'previous-known-good\n') ||
+	bad "successful replacement did not retain the previous binary"
+cmp -s "$acq/root/bin/soloist" "$acq/archive/soloist" ||
+	bad "successful replacement did not install the validated binary"
+
+before=$(sha256sum "$acq/root/bin/soloist" | awk '{print $1}')
+printf 'not a tar archive\n' > "$acq/corrupt.tar.gz"
+if env "${acq_env[@]}" OF_TEST_ARCHIVE="$acq/corrupt.tar.gz" \
+	"$root/spotify-soloist/soloist-acquire" install >"$work/corrupt.out" 2>&1; then
+	bad "corrupt archive was accepted"
+fi
+[ "$(sha256sum "$acq/root/bin/soloist" | awk '{print $1}')" = "$before" ] ||
+	bad "corrupt archive changed the current Soloist"
+grep -qi 'corrupt' "$work/corrupt.out" ||
+	bad "corrupt archive did not produce a clear error"
+
+mkdir -p "$acq/wrong"
+cp "$acq/archive/soloist" "$acq/wrong/soloist"
+printf '\003\000' | dd of="$acq/wrong/soloist" bs=1 seek=18 conv=notrunc status=none
+tar -C "$acq/wrong" -czf "$acq/wrong.tar.gz" soloist
+if env "${acq_env[@]}" OF_TEST_ARCHIVE="$acq/wrong.tar.gz" \
+	"$root/spotify-soloist/soloist-acquire" install >"$work/wrong.out" 2>&1; then
+	bad "wrong-architecture archive was accepted"
+fi
+[ "$(sha256sum "$acq/root/bin/soloist" | awk '{print $1}')" = "$before" ] ||
+	bad "wrong architecture changed the current Soloist"
+grep -qi 'ARMhf EABI5' "$work/wrong.out" ||
+	bad "wrong architecture did not produce a clear EABI error"
+
+if env "${acq_env[@]}" OF_TEST_CURL_FAIL=1 \
+	"$root/spotify-soloist/soloist-acquire" install >"$work/download.out" 2>&1; then
+	bad "failed download was accepted"
+fi
+[ "$(sha256sum "$acq/root/bin/soloist" | awk '{print $1}')" = "$before" ] ||
+	bad "failed download changed the current Soloist"
+if env "${acq_env[@]}" OF_TEST_TAR_FAIL=1 \
+	"$root/spotify-soloist/soloist-acquire" install >"$work/tar.out" 2>&1; then
+	bad "tar boundary failure was accepted"
+fi
+[ "$(sha256sum "$acq/root/bin/soloist" | awk '{print $1}')" = "$before" ] ||
+	bad "tar boundary failure changed the current Soloist"
+if env "${acq_env[@]}" OF_TEST_VERSION_STATUS=10 \
+	"$root/spotify-soloist/soloist-acquire" install >"$work/expired.out" 2>&1; then
+	bad "expired CDN build was installed"
+fi
+[ "$(sha256sum "$acq/root/bin/soloist" | awk '{print $1}')" = "$before" ] ||
+	bad "expired CDN build changed the current Soloist"
+grep -qi 'exited 10' "$work/expired.out" ||
+	bad "expired version status was not reported"
+
 # Service is one exec; the stdin key is consumed by the guest launcher and never
 # appears in the host wrapper arguments or environment.
 state=$work/state
-mkdir -p "$state"
+mkdir -p "$state/bin"
+armelf "$state/bin/soloist"
 printf 'Kitchen Frame\n' > "$work/player-name"
+cat > "$work/soloist-acquire-mock" <<'ACQUIRE'
+#!/bin/sh
+[ "$1" = ensure ] || exit 2
+echo ensure >> "$OF_SOLOIST_ACQUIRE_LOG"
+ACQUIRE
+chmod 0755 "$work/soloist-acquire-mock"
 cat > "$work/soloist-start" <<'START'
 #!/bin/sh
 printf 'API_KEY=%s\n' "${API_KEY-unset}" > "$OF_SOLOIST_START_ENV"
@@ -135,14 +241,17 @@ START
 chmod 0755 "$work/soloist-start"
 printf 'private-test-key\n' |
 	OF_SOLOIST_WRAPPER="$work/soloist-start" \
+	OF_SOLOIST_ACQUIRE="$work/soloist-acquire-mock" \
 	OF_SOLOIST_STATE_DIR="$state" \
 	OF_SOLOIST_PLAYER_NAME="$work/player-name" \
 	OF_SOLOIST_START_ENV="$work/start.env" \
 	OF_SOLOIST_START_KEY="$work/start.key" \
 	OF_SOLOIST_START_ARGS="$work/start.args" \
 	OF_SOLOIST_START_COUNT="$work/start.count" \
+	OF_SOLOIST_ACQUIRE_LOG="$work/acquire.log" \
 	"$root/spotify-soloist/spotify-soloist-service" >"$work/service.log" 2>&1
 [ "$(wc -l < "$work/start.count")" -eq 1 ] || bad "service did not exec exactly one Soloist"
+grep -qx ensure "$work/acquire.log" || bad "service did not ensure Soloist before launch"
 grep -qx 'API_KEY=unset' "$work/start.env" || bad "API key remained in the service environment"
 grep -qx 'Kitchen Frame' "$work/start.args" ||
 	bad "service did not pass the OpenFrame name"
@@ -151,14 +260,68 @@ grep -qx 'Kitchen Frame' "$work/start.args" ||
 	bad "key was not confined to inherited stdin"
 ! grep -q 'private-test-key' "$work/service.log" || bad "API key appeared in service logs"
 
-# Package fixture: download the exact published shim release, then use a tiny
-# ARMhf runtime stand-in so package behavior can be checked without an armhf apt
-# transaction. The production build resolves the real runtime with apt.
-shim_fixture=$work/shim-release
-mkdir -p "$shim_fixture"
-curl -fsSL \
-	https://github.com/foonerd/alsa_soloist_connect/releases/download/shim-v0.2.13/soloist-shim-0.2.13-armhf.tar.gz \
-	-o "$shim_fixture/soloist-shim-0.2.13-armhf.tar.gz"
+# Expiry: refresh once, restart once, and do not hit the updater again for the
+# same expired binary hash.
+expiry=$work/expiry
+mkdir -p "$expiry/bin"
+armelf "$expiry/bin/soloist"
+cat > "$work/expiry-soloist" <<'EXPIRY'
+#!/bin/sh
+IFS= read -r key
+printf '%s\n' "$key" > "$OF_EXPIRY_KEY"
+echo run >> "$OF_EXPIRY_COUNT"
+if [ "${OF_EXPIRY_ALWAYS_10:-0}" -eq 1 ] || [ "$(wc -l < "$OF_EXPIRY_COUNT")" -eq 1 ]; then
+	exit 10
+fi
+exit 0
+EXPIRY
+cat > "$work/expiry-acquire" <<'ACQUIRE'
+#!/bin/sh
+echo "$1" >> "$OF_EXPIRY_ACQUIRE_LOG"
+exit 0
+ACQUIRE
+chmod 0755 "$work/expiry-soloist" "$work/expiry-acquire"
+printf 'expiry-test-key\n' |
+	OF_SOLOIST_WRAPPER="$work/expiry-soloist" \
+	OF_SOLOIST_ACQUIRE="$work/expiry-acquire" \
+	OF_SOLOIST_STATE_DIR="$expiry" \
+	OF_EXPIRY_KEY="$work/expiry.key" \
+	OF_EXPIRY_COUNT="$work/expiry.count" \
+	OF_EXPIRY_ACQUIRE_LOG="$work/expiry-acquire.log" \
+	"$root/spotify-soloist/spotify-soloist-service" >"$work/expiry.out" 2>&1
+[ "$(grep -cx run "$work/expiry.count")" -eq 2 ] ||
+	bad "expired Soloist was not restarted exactly once"
+[ "$(cat "$work/expiry-acquire.log")" = $'ensure\ninstall' ] ||
+	bad "expiry path did not ensure and then refresh once"
+! grep -q 'expiry-test-key' "$work/expiry.out" ||
+	bad "expiry path logged the API key"
+
+rm -f "$work/expiry.count" "$work/expiry-acquire.log"
+sha256sum "$expiry/bin/soloist" | awk '{print $1}' > "$expiry/expiry-refresh.sha256"
+printf 'expiry-test-key\n' |
+	OF_SOLOIST_WRAPPER="$work/expiry-soloist" \
+	OF_SOLOIST_ACQUIRE="$work/expiry-acquire" \
+	OF_SOLOIST_STATE_DIR="$expiry" \
+	OF_EXPIRY_ALWAYS_10=1 \
+	OF_EXPIRY_KEY="$work/expiry.key" \
+	OF_EXPIRY_COUNT="$work/expiry.count" \
+	OF_EXPIRY_ACQUIRE_LOG="$work/expiry-acquire.log" \
+	"$root/spotify-soloist/spotify-soloist-service" >"$work/expiry-loop.out" 2>&1 || true
+[ "$(cat "$work/expiry-acquire.log")" = ensure ] ||
+	bad "same expired binary was downloaded again automatically"
+grep -qi 'refusing another CDN update' "$work/expiry-loop.out" ||
+	bad "expiry loop guard did not explain its refusal"
+
+# Package fixture: an ARMhf stand-in keeps the test network-free. Production
+# builds still verify the exact upstream release SHA and source revision.
+shim_fixture=$work/shim-fixture
+mkdir -p "$shim_fixture/files"
+armelf "$shim_fixture/files/libpulse.so.0"
+printf 'MIT test fixture\n' > "$shim_fixture/files/LICENSE"
+printf 'fixture\n' > "$shim_fixture/files/SOURCE_REVISION"
+tar -C "$shim_fixture/files" -czf \
+	"$shim_fixture/soloist-shim-0.2.13-armhf.tar.gz" \
+	libpulse.so.0 LICENSE SOURCE_REVISION
 fixture=$work/fixture/usr/lib/arm-linux-gnueabihf
 mkdir -p "$fixture"
 armelf "$fixture/ld-linux-armhf.so.3"
@@ -166,6 +329,7 @@ printf 'fixture ARM libasound\n' > "$fixture/libasound.so.2"
 mkdir -p "$work/out"
 OF_SOLOIST_RUNTIME_ROOT="$work/fixture" \
 	OF_SOLOIST_SHIM_ARCHIVE="$shim_fixture/soloist-shim-0.2.13-armhf.tar.gz" \
+	OF_SOLOIST_SHIM_TEST_FIXTURE=1 \
 	bash "$root/spotify-soloist/build.sh" \
 		"$root/spotify-soloist" 26.12.999 "$work/out" >/dev/null
 main=$work/out/openframe-spotify-soloist_26.12.999_i386.deb
@@ -177,6 +341,8 @@ depends=$(dpkg-deb -f "$main" Depends)
 	bad "main package does not pin its ARM runtime"
 [[ "$depends" == *qemu-user* && "$depends" == *alsa-utils* ]] ||
 	bad "main package is missing QEMU/ALSA dependencies"
+[[ "$depends" == *curl* && "$depends" == *tar* ]] ||
+	bad "main package is missing downloader/archive dependencies"
 [[ "$depends" != *pulseaudio* && "$depends" != *pipewire* &&
 	"$depends" != *ffmpeg* && "$depends" != *ofapp-lyrion* ]] ||
 	bad "package still pulls the obsolete daemon/LMS/relay path"
@@ -186,15 +352,19 @@ contents=$(dpkg-deb --contents "$main")
 grep -q 'openframe-spotify-soloist.service' <<< "$contents" &&
 	grep -q 'spotify-soloist-service' <<< "$contents" &&
 	grep -q 'shim/libpulse.so.0' <<< "$contents" &&
-	grep -q 'soloist-launcher' <<< "$contents" ||
+	grep -q 'soloist-launcher' <<< "$contents" &&
+	grep -q 'soloist-acquire' <<< "$contents" ||
 	bad "service or pinned shim is missing from package"
 grep -q 'ld-linux-armhf.so.3' < <(dpkg-deb --contents "$arm") ||
 	bad "isolated ARM loader is missing from runtime package"
-! grep -qE '/soloist-armhf$' <<< "$contents" ||
+! grep -qE '/(bin/soloist|soloist-armhf)$' <<< "$contents" ||
 	bad "proprietary Soloist binary was packaged"
 grep -q -- '-rw------- .* /etc/openframe-spotify-soloist/api-key' <<< "$contents" ||
 	bad "API key conffile is not mode 0600"
 dpkg-deb -x "$main" "$work/extracted"
+! grep -q '^ConditionPathExists=.*/bin/soloist$' \
+	"$work/extracted/usr/lib/systemd/system/openframe-spotify-soloist.service" ||
+	bad "service condition still prevents automatic binary acquisition"
 [ ! -s "$work/extracted/etc/openframe-spotify-soloist/api-key" ] ||
 	bad "package contains an API key"
 launcher=$work/extracted/usr/lib/openframe-spotify-soloist/soloist-launcher
@@ -203,6 +373,11 @@ launcher=$work/extracted/usr/lib/openframe-spotify-soloist/soloist-launcher
 	bad "packaged guest launcher is not hard-float ARM32"
 source_revision=$(tr -d '[:space:]' < \
 	"$work/extracted/usr/lib/openframe-spotify-soloist/shim/SOURCE_REVISION")
-[ "$source_revision" = f0924e7a8702c34e12a625908bf1dbfbc3687461 ] ||
-	bad "packaged shim source revision is not pinned"
+[ "$source_revision" = fixture ] || bad "test shim fixture was not packaged"
+grep -q 'c24f3851a097892fddb18171ae7c3201925e339d0827fb45589a02c33944d554' \
+	"$root/spotify-soloist/build.sh" ||
+	bad "production shim archive checksum is not pinned"
+grep -q 'f0924e7a8702c34e12a625908bf1dbfbc3687461' \
+	"$root/spotify-soloist/build.sh" ||
+	bad "production shim source revision is not pinned"
 echo "spotify-soloist: wrapper, single exec, shim pin and package checks pass"
