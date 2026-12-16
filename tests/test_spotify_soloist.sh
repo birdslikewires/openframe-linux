@@ -496,7 +496,7 @@ get_info(int mode)
 	failed |= check(n > 0, "getInfo response write failed");
 	n = recv(pair[0], received, sizeof(received), 0);
 	if (check(n > 0, "getInfo response receive failed") ||
-	    check(memmem(received, (size_t)n, expected, sizeof(expected) - 1),
+	    check(memmem(received, (size_t)n, expected, sizeof(expected) - 1) != NULL,
 		"empty activeUser was not filled")) {
 		fprintf(stderr, "persistent guard test: response=%.*s\n",
 			(int)(n > 0 ? n : 0), received);
