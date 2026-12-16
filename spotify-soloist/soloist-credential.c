@@ -376,6 +376,7 @@ guard_receive(int fd, void *buffer, size_t length, int flags,
 {
 	struct request_state *state;
 
+	(void)length;
 	if (received <= 0 || (flags & MSG_PEEK))
 		return received;
 	lock_hooks();
@@ -513,7 +514,6 @@ close(int fd)
 	typedef int (*close_fn)(int);
 	close_fn real_close = (close_fn)dlsym(RTLD_NEXT, "close");
 	struct request_state *state;
-	int result;
 
 	lock_hooks();
 	state = state_find(fd);
