@@ -720,6 +720,11 @@ prepare_get_info_response(int fd, const char *buffer, size_t length,
 	state = state_find(fd);
 	get_info = state && state->get_info;
 	unlock_hooks();
+	if (headers_end &&
+	    memmem(buffer, length, "\"activeUser\"", 12))
+		fprintf(stderr,
+			"soloist-credential: response request-tracked=%d\n",
+			get_info);
 	if (!get_info) {
 		if (headers_end && diagnostics_enabled() &&
 		    memmem(buffer, length, "\"activeUser\"", 12))
