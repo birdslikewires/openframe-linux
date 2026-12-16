@@ -213,6 +213,8 @@ install -d "$pkg/DEBIAN" "$pkg/usr/lib/$PKG" \
 install -m 0755 "$here/soloist-qemu" "$pkg/usr/lib/$PKG/soloist-qemu"
 install -m 0755 "$here/soloist-acquire" "$pkg/usr/lib/$PKG/soloist-acquire"
 install -m 0755 "$here/spotify-soloist-service" "$pkg/usr/lib/$PKG/spotify-soloist-service"
+arm-linux-gnueabihf-gcc -Os -s -shared -fPIC -Wall -Wextra -Werror \
+	-o "$work/libsoloist-credential.so.0" "$here/soloist-credential.c" -ldl
 install -m 0644 "$here/openframe-spotify-soloist.service" \
 	"$pkg/usr/lib/systemd/system/openframe-spotify-soloist.service"
 install -m 0755 "$here/of-spotify-soloist" "$pkg/usr/local/sbin/of-spotify-soloist"
@@ -246,6 +248,8 @@ fi
 	{ echo "pinned shim is not little-endian ARMhf (hard-float ARM32)" >&2; exit 1; }
 install -d "$pkg/usr/lib/$PKG/shim"
 install -m 0755 "$shim/libpulse.so.0" "$pkg/usr/lib/$PKG/shim/libpulse.so.0"
+install -m 0755 "$work/libsoloist-credential.so.0" \
+	"$pkg/usr/lib/$PKG/shim/libsoloist-credential.so.0"
 install -m 0644 "$shim/LICENSE" "$shim/SOURCE_REVISION" \
 	"$pkg/usr/lib/$PKG/shim/"
 install -m 0755 "$here/postinst" "$pkg/DEBIAN/postinst"

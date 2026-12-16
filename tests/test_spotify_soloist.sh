@@ -38,11 +38,13 @@ armelf() {
 }
 armelf "$work/soloist"
 armelf "$work/libpulse.so.0"
+armelf "$work/libsoloist-credential.so.0"
 cat > "$work/qemu" <<'QEMU'
 #!/bin/sh
-printf 'LD_PRELOAD=%s\nLD_LIBRARY_PATH=%s\nAPULSE_PLAYBACK_DEVICE=%s\nAPI_KEY=%s\n' \
+printf 'LD_PRELOAD=%s\nLD_LIBRARY_PATH=%s\nAPULSE_PLAYBACK_DEVICE=%s\nAPI_KEY=%s\nOF_SOLOIST_CREDENTIAL=%s\n' \
 	"${LD_PRELOAD-unset}" "${LD_LIBRARY_PATH-unset}" \
-	"${APULSE_PLAYBACK_DEVICE-unset}" "${API_KEY-unset}" > "$OF_SOLOIST_QEMU_ENV"
+	"${APULSE_PLAYBACK_DEVICE-unset}" "${API_KEY-unset}" \
+	"${OF_SOLOIST_CREDENTIAL-unset}" > "$OF_SOLOIST_QEMU_ENV"
 : > "$OF_SOLOIST_QEMU_ARGS"
 for arg; do
 	printf '%s\n' "$arg" >> "$OF_SOLOIST_QEMU_ARGS"
@@ -55,11 +57,12 @@ for arg; do
 done
 QEMU
 chmod 0755 "$work/qemu"
-printf 'direct-qemu-key\n' |
-	OF_SOLOIST_HOST_ARCH=i386 \
+OF_SOLOIST_HOST_ARCH=i386 \
 	OF_SOLOIST_QEMU_BIN="$work/qemu" \
 	OF_SOLOIST_SYSROOT="$runtime" \
 	OF_SOLOIST_SHIM="$work/libpulse.so.0" \
+	OF_SOLOIST_CREDENTIAL_SHIM="$work/libsoloist-credential.so.0" \
+	OF_SOLOIST_CREDENTIAL=/run/credentials/openframe-spotify-soloist.service/soloist-api-key \
 	OF_SOLOIST_BINARY="$work/soloist" \
 	OF_SOLOIST_QEMU_ENV="$work/qemu.env" \
 	OF_SOLOIST_QEMU_ARGS="$work/qemu.args" \
@@ -70,23 +73,27 @@ printf 'direct-qemu-key\n' |
 grep -qx 'LD_PRELOAD=unset' "$work/qemu.env" &&
 	grep -qx 'LD_LIBRARY_PATH=unset' "$work/qemu.env" &&
 grep -qx 'API_KEY=unset' "$work/qemu.env" &&
+	grep -qx 'OF_SOLOIST_CREDENTIAL=unset' "$work/qemu.env" &&
 	grep -qx 'APULSE_PLAYBACK_DEVICE=default' "$work/qemu.env" ||
 	bad "wrapper environment did not isolate the guest loader and select ALSA default"
 grep -qx -- '-L' "$work/qemu.args" &&
 	grep -qx "$runtime" "$work/qemu.args" &&
 grep -qx "$loader" "$work/qemu.args" &&
 	grep -qx -- '-E' "$work/qemu.args" &&
-	grep -qx "LD_PRELOAD=$work/libpulse.so.0" "$work/qemu.args" &&
+	grep -qx "LD_PRELOAD=$work/libsoloist-credential.so.0:$work/libpulse.so.0" "$work/qemu.args" &&
 grep -qx "LD_LIBRARY_PATH=$archlib" "$work/qemu.args" &&
 	grep -qx "$work/soloist" "$work/qemu.args" &&
-	grep -qx -- '--api-key' "$work/qemu.args" &&
-	grep -qx 'direct-qemu-key' "$work/qemu.args" &&
+	grep -qx 'OF_SOLOIST_CREDENTIAL=/run/credentials/openframe-spotify-soloist.service/soloist-api-key' "$work/qemu.args" &&
+	! grep -q -- '--api-key' "$work/qemu.args" &&
+	! grep -q 'direct-qemu-key' "$work/qemu.args" &&
 	! grep -q 'soloist-launcher' "$work/qemu.args" ||
 	bad "wrapper did not set the explicit ARM loader/shim preload"
 grep -qx 'Open Frame' "$work/qemu.args" && grep -qx '/state/a space' "$work/qemu.args" ||
 	bad "wrapper did not preserve Soloist arguments"
 if OF_SOLOIST_HOST_ARCH=i386 OF_SOLOIST_QEMU_BIN="$work/qemu" \
 	OF_SOLOIST_SYSROOT="$runtime" OF_SOLOIST_SHIM="$work/libpulse.so.0" \
+	OF_SOLOIST_CREDENTIAL_SHIM="$work/libsoloist-credential.so.0" \
+	OF_SOLOIST_CREDENTIAL=/run/credentials/openframe-spotify-soloist.service/soloist-api-key \
 	OF_SOLOIST_BINARY="$work/soloist" \
 	"$root/spotify-soloist/soloist-qemu" --api-key host-visible-key >/dev/null 2>&1; then
 	bad "wrapper accepted a caller-supplied API key"
@@ -96,6 +103,8 @@ cp "$work/soloist" "$work/not-arm"
 printf '\003\000' | dd of="$work/not-arm" bs=1 seek=18 conv=notrunc status=none
 if OF_SOLOIST_HOST_ARCH=i386 OF_SOLOIST_QEMU_BIN="$work/qemu" \
 	OF_SOLOIST_SYSROOT="$runtime" OF_SOLOIST_SHIM="$work/libpulse.so.0" \
+	OF_SOLOIST_CREDENTIAL_SHIM="$work/libsoloist-credential.so.0" \
+	OF_SOLOIST_CREDENTIAL=/run/credentials/openframe-spotify-soloist.service/soloist-api-key \
 	OF_SOLOIST_BINARY="$work/not-arm" \
 	"$root/spotify-soloist/soloist-qemu" --version >"$work/bad.out" 2>&1; then
 	bad "wrapper accepted a non-ARM Soloist ELF"
@@ -106,10 +115,52 @@ cp "$work/libpulse.so.0" "$work/bad-shim"
 printf '\003\000' | dd of="$work/bad-shim" bs=1 seek=18 conv=notrunc status=none
 if OF_SOLOIST_HOST_ARCH=i386 OF_SOLOIST_QEMU_BIN="$work/qemu" \
 	OF_SOLOIST_SYSROOT="$runtime" OF_SOLOIST_SHIM="$work/bad-shim" \
+	OF_SOLOIST_CREDENTIAL_SHIM="$work/libsoloist-credential.so.0" \
+	OF_SOLOIST_CREDENTIAL=/run/credentials/openframe-spotify-soloist.service/soloist-api-key \
 	OF_SOLOIST_BINARY="$work/soloist" \
 	"$root/spotify-soloist/soloist-qemu" --version >"$work/shim.out" 2>&1; then
 	bad "wrapper accepted a non-ARM shim"
 fi
+
+# Execute the interposer in a real ARM guest. The host qemu-arm command contains
+# only a credential path; the key appears in Soloist's guest argv.
+cat > "$work/guest-argv.c" <<'GUEST'
+#include <stdio.h>
+
+int
+main(int argc, char **argv)
+{
+	int i;
+
+	for (i = 0; i < argc; i++)
+		printf("%s\n", argv[i]);
+	return 0;
+}
+GUEST
+arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror -shared -fPIC \
+	-o "$work/credential-real.so" \
+	"$root/spotify-soloist/soloist-credential.c" -ldl
+arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror \
+	-o "$work/guest-argv" "$work/guest-argv.c"
+printf 'guest-only-credential\n' > "$work/guest-credential"
+chmod 0600 "$work/guest-credential"
+qemu-arm -L /usr/arm-linux-gnueabihf \
+	-E "LD_PRELOAD=$work/credential-real.so" \
+	-E "OF_SOLOIST_CREDENTIAL=$work/guest-credential" \
+	"$work/guest-argv" --device-name 'Open Frame' >"$work/guest-argv.out"
+grep -qx -- '--api-key' "$work/guest-argv.out" &&
+	grep -qx 'guest-only-credential' "$work/guest-argv.out" &&
+	grep -qx 'Open Frame' "$work/guest-argv.out" ||
+	bad "credential interposer did not inject the guest API key"
+printf 'first\nsecond\n' > "$work/bad-credential"
+if qemu-arm -L /usr/arm-linux-gnueabihf \
+	-E "LD_PRELOAD=$work/credential-real.so" \
+	-E "OF_SOLOIST_CREDENTIAL=$work/bad-credential" \
+	"$work/guest-argv" >"$work/bad-credential.out" 2>&1; then
+	bad "credential interposer accepted a multiline key"
+fi
+grep -q 'one non-empty line' "$work/bad-credential.out" ||
+	bad "invalid credential did not fail clearly"
 
 # Acquisition: no network, mocked curl/tar/version boundaries, with a real tar
 # integrity/extraction path. Failed candidates never move the current binary.
@@ -209,8 +260,8 @@ fi
 grep -qi 'exited 10' "$work/expired.out" ||
 	bad "expired version status was not reported"
 
-# Service passes one protected stdin key to the direct QEMU wrapper and never
-# places it in the service arguments or environment.
+# Service passes only the systemd credential path to the direct QEMU wrapper;
+# the key itself never enters service arguments or environment.
 state=$work/state
 mkdir -p "$state/bin"
 armelf "$state/bin/soloist"
@@ -223,21 +274,19 @@ ACQUIRE
 chmod 0755 "$work/soloist-acquire-mock"
 cat > "$work/soloist-start" <<'START'
 #!/bin/sh
-printf 'API_KEY=%s\n' "${API_KEY-unset}" > "$OF_SOLOIST_START_ENV"
-IFS= read -r received_key
-printf '%s\n' "$received_key" > "$OF_SOLOIST_START_KEY"
+printf 'API_KEY=%s\nOF_SOLOIST_CREDENTIAL=%s\n' \
+	"${API_KEY-unset}" "${OF_SOLOIST_CREDENTIAL-unset}" > "$OF_SOLOIST_START_ENV"
 : > "$OF_SOLOIST_START_ARGS"
 for arg; do printf '%s\n' "$arg" >> "$OF_SOLOIST_START_ARGS"; done
 echo run >> "$OF_SOLOIST_START_COUNT"
 START
 chmod 0755 "$work/soloist-start"
-printf 'private-test-key\n' |
-	OF_SOLOIST_WRAPPER="$work/soloist-start" \
+OF_SOLOIST_WRAPPER="$work/soloist-start" \
 	OF_SOLOIST_ACQUIRE="$work/soloist-acquire-mock" \
 	OF_SOLOIST_STATE_DIR="$state" \
 	OF_SOLOIST_PLAYER_NAME="$work/player-name" \
+	OF_SOLOIST_CREDENTIAL=/run/credentials/openframe-spotify-soloist.service/soloist-api-key \
 	OF_SOLOIST_START_ENV="$work/start.env" \
-	OF_SOLOIST_START_KEY="$work/start.key" \
 	OF_SOLOIST_START_ARGS="$work/start.args" \
 	OF_SOLOIST_START_COUNT="$work/start.count" \
 	OF_SOLOIST_ACQUIRE_LOG="$work/acquire.log" \
@@ -245,12 +294,13 @@ printf 'private-test-key\n' |
 [ "$(wc -l < "$work/start.count")" -eq 1 ] || bad "service did not exec exactly one Soloist"
 grep -qx ensure "$work/acquire.log" || bad "service did not ensure Soloist before launch"
 grep -qx 'API_KEY=unset' "$work/start.env" || bad "API key remained in the service environment"
+grep -qx 'OF_SOLOIST_CREDENTIAL=/run/credentials/openframe-spotify-soloist.service/soloist-api-key' \
+	"$work/start.env" || bad "service did not pass the credential path"
 grep -qx 'Kitchen Frame' "$work/start.args" ||
 	bad "service did not pass the OpenFrame name"
-[ "$(cat "$work/start.key")" = private-test-key ] &&
-	! grep -q 'private-test-key' "$work/start.args" ||
-	bad "key was not confined to inherited stdin"
 ! grep -q 'private-test-key' "$work/service.log" || bad "API key appeared in service logs"
+! grep -q 'soloist-api-key-value' "$work/start.args" ||
+	bad "credential contents appeared in service arguments"
 
 # Expiry: refresh once, restart once, and do not hit the updater again for the
 # same expired binary hash.
@@ -259,8 +309,6 @@ mkdir -p "$expiry/bin"
 armelf "$expiry/bin/soloist"
 cat > "$work/expiry-soloist" <<'EXPIRY'
 #!/bin/sh
-IFS= read -r key
-printf '%s\n' "$key" > "$OF_EXPIRY_KEY"
 echo run >> "$OF_EXPIRY_COUNT"
 if [ "${OF_EXPIRY_ALWAYS_10:-0}" -eq 1 ] || [ "$(wc -l < "$OF_EXPIRY_COUNT")" -eq 1 ]; then
 	exit 10
@@ -273,11 +321,9 @@ echo "$1" >> "$OF_EXPIRY_ACQUIRE_LOG"
 exit 0
 ACQUIRE
 chmod 0755 "$work/expiry-soloist" "$work/expiry-acquire"
-printf 'expiry-test-key\n' |
-	OF_SOLOIST_WRAPPER="$work/expiry-soloist" \
+OF_SOLOIST_WRAPPER="$work/expiry-soloist" \
 	OF_SOLOIST_ACQUIRE="$work/expiry-acquire" \
 	OF_SOLOIST_STATE_DIR="$expiry" \
-	OF_EXPIRY_KEY="$work/expiry.key" \
 	OF_EXPIRY_COUNT="$work/expiry.count" \
 	OF_EXPIRY_ACQUIRE_LOG="$work/expiry-acquire.log" \
 	"$root/spotify-soloist/spotify-soloist-service" >"$work/expiry.out" 2>&1
@@ -290,12 +336,10 @@ printf 'expiry-test-key\n' |
 
 rm -f "$work/expiry.count" "$work/expiry-acquire.log"
 sha256sum "$expiry/bin/soloist" | awk '{print $1}' > "$expiry/expiry-refresh.sha256"
-printf 'expiry-test-key\n' |
-	OF_SOLOIST_WRAPPER="$work/expiry-soloist" \
+OF_SOLOIST_WRAPPER="$work/expiry-soloist" \
 	OF_SOLOIST_ACQUIRE="$work/expiry-acquire" \
 	OF_SOLOIST_STATE_DIR="$expiry" \
 	OF_EXPIRY_ALWAYS_10=1 \
-	OF_EXPIRY_KEY="$work/expiry.key" \
 	OF_EXPIRY_COUNT="$work/expiry.count" \
 	OF_EXPIRY_ACQUIRE_LOG="$work/expiry-acquire.log" \
 	"$root/spotify-soloist/spotify-soloist-service" >"$work/expiry-loop.out" 2>&1 || true
@@ -369,6 +413,7 @@ contents=$(dpkg-deb --contents "$main")
 grep -q 'openframe-spotify-soloist.service' <<< "$contents" &&
 	grep -q 'spotify-soloist-service' <<< "$contents" &&
 	grep -q 'shim/libpulse.so.0' <<< "$contents" &&
+	grep -q 'shim/libsoloist-credential.so.0' <<< "$contents" &&
 	grep -q 'soloist-acquire' <<< "$contents" ||
 	bad "service or pinned shim is missing from package"
 ! grep -q 'soloist-launcher' <<< "$contents" ||
@@ -391,8 +436,21 @@ done
 ! grep -q '^ConditionPathExists=.*/bin/soloist$' \
 	"$work/extracted/usr/lib/systemd/system/openframe-spotify-soloist.service" ||
 	bad "service condition still prevents automatic binary acquisition"
+grep -q '^LoadCredential=soloist-api-key:/etc/openframe-spotify-soloist/api-key$' \
+	"$work/extracted/usr/lib/systemd/system/openframe-spotify-soloist.service" ||
+	bad "service does not load the API key as a systemd credential"
+grep -q '^Environment=OF_SOLOIST_CREDENTIAL=%d/soloist-api-key$' \
+	"$work/extracted/usr/lib/systemd/system/openframe-spotify-soloist.service" ||
+	bad "service does not expose only the credential path"
+! grep -q '^StandardInput=' \
+	"$work/extracted/usr/lib/systemd/system/openframe-spotify-soloist.service" ||
+	bad "service still streams the API key over stdin"
 [ ! -s "$work/extracted/etc/openframe-spotify-soloist/api-key" ] ||
 	bad "package contains an API key"
+credential_shim=$work/extracted/usr/lib/openframe-spotify-soloist/shim/libsoloist-credential.so.0
+[ "$(od -An -tx1 -j18 -N2 "$credential_shim" | tr -d '[:space:]')" = 2800 ] &&
+	[ $(( $(od -An -tu4 -j36 -N4 "$credential_shim" | tr -d '[:space:]') & 1024 )) -ne 0 ] ||
+	bad "packaged credential interposer is not hard-float ARM32"
 source_revision=$(tr -d '[:space:]' < \
 	"$work/extracted/usr/lib/openframe-spotify-soloist/shim/SOURCE_REVISION")
 [ "$source_revision" = fixture ] || bad "test shim fixture was not packaged"

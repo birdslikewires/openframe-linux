@@ -27,7 +27,7 @@ jobs:
       - name: Install test and package tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y apt-utils dpkg-dev gcc gcc-arm-linux-gnueabihf
+          sudo apt-get install -y apt-utils dpkg-dev gcc gcc-arm-linux-gnueabihf qemu-user
 
       - name: Test Spotify Soloist package
         run: bash tests/test_spotify_soloist.sh

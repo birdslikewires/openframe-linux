@@ -9,8 +9,10 @@ SYSROOT=${OF_SOLOIST_SYSROOT:-/usr/lib/openframe-spotify-soloist/armhf}
 ARCHLIB=$SYSROOT/usr/lib/arm-linux-gnueabihf
 LOADER=${OF_SOLOIST_LOADER:-$SYSROOT/lib/ld-linux-armhf.so.3}
 SHIM=${OF_SOLOIST_SHIM:-/usr/lib/openframe-spotify-soloist/shim/libpulse.so.0}
+CREDENTIAL_SHIM=${OF_SOLOIST_CREDENTIAL_SHIM:-/usr/lib/openframe-spotify-soloist/shim/libsoloist-credential.so.0}
 SOLOIST=${OF_SOLOIST_BINARY:-/var/lib/openframe-spotify-soloist/bin/soloist}
 HOST_ARCH=${OF_SOLOIST_HOST_ARCH:-}
+CREDENTIAL=${OF_SOLOIST_CREDENTIAL:-}
 
 fail() {
 	echo "openframe-spotify-soloist: $*" >&2
@@ -35,19 +37,20 @@ elf_is_arm32() {
 [ -d "$ARCHLIB" ] || fail "isolated ARMhf library directory is unavailable at $ARCHLIB"
 elf_is_arm32 "$SHIM" ||
 	fail "the Pulse-to-ALSA shim at $SHIM is not a hard-float ARM32 ELF; reinstall the pinned shim package"
+elf_is_arm32 "$CREDENTIAL_SHIM" ||
+	fail "the Soloist credential shim at $CREDENTIAL_SHIM is not a hard-float ARM32 ELF; reinstall openframe-spotify-soloist"
 elf_is_arm32 "$SOLOIST" ||
 	fail "the official Soloist at $SOLOIST is not a little-endian hard-float ARM32 ELF; run 'sudo of-spotify-soloist update'"
 
-# Callers must provide the key through stdin, never through caller-controlled
-# arguments. The wrapper has to put it in QEMU's guest argv for Soloist.
+# API keys never belong in caller-controlled arguments.
 for arg; do
 	case "$arg" in
-		--api-key|--api-key=*|-k|-k?*) fail "API keys must be supplied through the protected stdin, not caller arguments" ;;
+		--api-key|--api-key=*|-k|-k?*) fail "API keys must be supplied through the systemd credential, not caller arguments" ;;
 	esac
 done
 
-# Host-loader variables stay away from qemu. QEMU's -E sets the variables only
-# in the guest, where the dynamic loader preloads the ARMhf shim into Soloist.
+# Host-loader variables stay away from qemu. QEMU's -E sets variables only in
+# the guest, where the preload libraries resolve the isolated ARMhf runtime.
 unset LD_PRELOAD LD_LIBRARY_PATH API_KEY APULSE_EXTERNAL_VOLUME
 APULSE_PLAYBACK_DEVICE=default
 export APULSE_PLAYBACK_DEVICE
@@ -61,21 +64,16 @@ if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
 		"$SOLOIST" --version
 fi
 
-key=
-if ! IFS= read -r key; then
-	[ -n "$key" ] || fail "API key input is empty"
-fi
-[ -n "$key" ] || fail "API key input must contain a non-empty line"
-LC_ALL=C
-export LC_ALL
-[ "${#key}" -le 4096 ] || fail "API key input exceeds 4096 bytes"
-if IFS= read -r extra; then
-	fail "API key input must contain exactly one line"
-fi
-unset API_KEY
+[ -n "$CREDENTIAL" ] ||
+	fail "systemd credential path is missing; run this through openframe-spotify-soloist.service"
+case "$CREDENTIAL" in
+	/run/credentials/openframe-spotify-soloist.service/soloist-api-key) ;;
+	*) fail "invalid systemd credential path" ;;
+esac
 
 exec "$QEMU" -L "$SYSROOT" \
-	-E "LD_PRELOAD=$SHIM" \
+	-E "LD_PRELOAD=$CREDENTIAL_SHIM:$SHIM" \
 	-E "LD_LIBRARY_PATH=$ARCHLIB" \
+	-E "OF_SOLOIST_CREDENTIAL=$CREDENTIAL" \
 	"$LOADER" --library-path "$ARCHLIB" \
-	"$SOLOIST" --api-key "$key" "$@"
+	"$SOLOIST" "$@"

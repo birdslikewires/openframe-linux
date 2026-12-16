@@ -1,7 +1,7 @@
 #!/bin/bash
 # Acquire Soloist before launch, run one qemu-arm child, and refresh once if the
-# official binary expires. The protected key starts as root-opened stdin and is
-# never placed in logs or the process environment.
+# official binary expires. systemd exposes the key only as a transient
+# credential file; neither the key nor its contents enter QEMU's environment.
 
 set -u
 
@@ -24,12 +24,6 @@ trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
-IFS= read -r API_KEY || true
-if [ -z "$API_KEY" ]; then
-	echo "openframe-spotify-soloist: API key is empty; run sudo of-spotify-soloist set-api-key" >&2
-	exit 78
-fi
-
 DEVICE_NAME=OpenFrame
 if [ -r "$PLAYER_NAME" ]; then
 	DEVICE_NAME=$(head -n 1 "$PLAYER_NAME" | tr -d '\r\n')
@@ -48,12 +42,11 @@ if ! OF_SOLOIST_ROOT="$STATE" "$ACQUIRE" ensure; then
 fi
 
 run_soloist() {
-	printf '%s\n' "$API_KEY" |
-		OF_SOLOIST_BINARY="$BIN" "$SOLOIST" \
-			--device-name "$DEVICE_NAME" \
-			--data-dir "$STATE/data" \
-			--cache-dir "$STATE/cache" \
-			--ws 127.0.0.1:9878 &
+	OF_SOLOIST_BINARY="$BIN" "$SOLOIST" \
+		--device-name "$DEVICE_NAME" \
+		--data-dir "$STATE/data" \
+		--cache-dir "$STATE/cache" \
+		--ws 127.0.0.1:9878 &
 	CHILD=$!
 	wait "$CHILD"
 	status=$?

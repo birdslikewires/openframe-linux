@@ -64,15 +64,14 @@ provides a separate `openframe-linux` package while keeping the base image and
    ```
 
    Input is not echoed. The key is stored in the root-owned mode-0600 conffile
-   `/etc/openframe-spotify-soloist/api-key` and handed to the service as stdin.
-   The host wrapper reads one line from stdin, unsets any `API_KEY` environment
-   value, and starts the ARM loader, Soloist and shim in one explicit `qemu-arm`
-   process. Soloist requires `--api-key`, so the key is present in the host
-   QEMU command line for the process lifetime even though it is never logged or
-   exported in the environment. Local users with permission to read another
-   process's `/proc/<pid>/cmdline` can therefore observe it. The pinned shim
+   `/etc/openframe-spotify-soloist/api-key`. systemd copies it into a transient,
+   service-readable credential and exposes only its file path to the host
+   wrapper. An ARMhf preload interposer reads that credential inside QEMU and
+   injects Soloist's required `--api-key` into the guest `argc`/`argv` before
+   Soloist main. The key never appears in host QEMU arguments, the environment,
+   service status, logs or systemd's unit properties. The pinned Pulse shim
    overwrites the guest-side argument after loading and on its first Pulse API
-   call, but cannot alter the host QEMU argv.
+   call.
 4. The unit is enabled at package install and skips startup until the key is
    non-empty. As soon as it starts, it downloads the official ARM32 archive
    from Spotify's CDN if the binary is absent:
@@ -124,10 +123,10 @@ The wrapper explicitly invokes:
 /usr/lib/openframe-spotify-soloist/qemu/qemu-arm
   -L /usr/lib/openframe-spotify-soloist/armhf
   .../lib/ld-linux-armhf.so.3
-  -E LD_PRELOAD=.../shim/libpulse.so.0
+  -E LD_PRELOAD=.../shim/libsoloist-credential.so.0:.../shim/libpulse.so.0
   -E LD_LIBRARY_PATH=.../usr/lib/arm-linux-gnueabihf
-  /var/lib/openframe-spotify-soloist/bin/soloist
-  --api-key <protected-stdin-value> <arguments>
+  -E OF_SOLOIST_CREDENTIAL=/run/credentials/.../soloist-api-key
+  /var/lib/openframe-spotify-soloist/bin/soloist <arguments>
 ```
 
 Host `LD_PRELOAD` and `LD_LIBRARY_PATH` are cleared before exec; the ARM loader
@@ -135,6 +134,17 @@ preloads the ARMhf shim and resolves the isolated ARMhf libasound tree. Soloist
 is passed directly to the ARM loader: no guest `execve` asks the i386 host
 kernel to execute an ARM ELF. The package conflicts with `qemu-user-binfmt`,
 so ARM execution never depends on a system-wide binfmt registration.
+
+The credential interposer is a separate ARMhf preload library listed before
+the Pulse shim. It is the only code that translates the transient credential
+file into guest Soloist arguments. It rejects multiline, oversized or duplicate
+credentials and exits with status 78 before Soloist main if the file is absent
+or invalid.
+
+Versions through 26.12.18 placed the API key directly in the host `qemu-arm`
+command line. Any key used with one of those versions must be treated as
+exposed: revoke/rotate it at the provider, then run
+`sudo of-spotify-soloist set-api-key` with the replacement before restarting.
 
 The service runs one Soloist/QEMU process with access to the `audio` group. It
 does not start PulseAudio, PipeWire, a sink router, ffmpeg or any second audio

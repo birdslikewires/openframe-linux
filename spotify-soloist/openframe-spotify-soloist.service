@@ -13,7 +13,7 @@ SupplementaryGroups=audio
 StateDirectory=openframe-spotify-soloist
 RuntimeDirectory=openframe-spotify-soloist
 UMask=0077
-StandardInput=file:/etc/openframe-spotify-soloist/api-key
+LoadCredential=soloist-api-key:/etc/openframe-spotify-soloist/api-key
 ExecStart=/bin/bash /usr/lib/openframe-spotify-soloist/spotify-soloist-service
 Restart=on-failure
 RestartSec=60
@@ -24,6 +24,7 @@ NoNewPrivileges=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 Environment=HOME=%S/openframe-spotify-soloist
 Environment=XDG_RUNTIME_DIR=%t/openframe-spotify-soloist
+Environment=OF_SOLOIST_CREDENTIAL=%d/soloist-api-key
 # Software volume leaves OpenFrame's hardware/software ALSA mixer untouched.
 # Leave APULSE_EXTERNAL_VOLUME unset unless the operator deliberately wires
 # Soloist volume events to another mixer.
