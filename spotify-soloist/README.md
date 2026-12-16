@@ -141,6 +141,17 @@ file into guest Soloist arguments. It rejects multiline, oversized or duplicate
 credentials and exits with status 78 before Soloist main if the file is absent
 or invalid.
 
+To compare the stored value against a fresh copy without displaying it, run:
+
+```sh
+sudo of-spotify-soloist key-info
+```
+
+This reports only the normalized byte length and the first 12 hexadecimal
+characters of its SHA-256 digest. The prefix is for copy/paste diagnostics,
+not an authentication credential. Invalid NULs or embedded line breaks are
+reported without printing file content.
+
 Versions through 26.12.18 placed the API key directly in the host `qemu-arm`
 command line. Any key used with one of those versions must be treated as
 exposed: revoke/rotate it at the provider, then run

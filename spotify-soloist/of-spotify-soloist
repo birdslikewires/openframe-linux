@@ -12,7 +12,7 @@ WRAPPER=/usr/lib/openframe-spotify-soloist/soloist-qemu
 ACQUIRE=/usr/lib/openframe-spotify-soloist/soloist-acquire
 
 usage() {
-	echo "Usage: of-spotify-soloist set-api-key | clear-api-key | update | install-binary ARCHIVE | status | test | restart" >&2
+	echo "Usage: of-spotify-soloist set-api-key | key-info | clear-api-key | update | install-binary ARCHIVE | status | test | restart" >&2
 	exit 2
 }
 
@@ -106,6 +106,40 @@ case "${1:-}" in
 		chmod 0600 "$API"
 		systemctl stop "$UNIT" 2>/dev/null || true
 		echo "API key cleared; the service is stopped."
+		;;
+	key-info)
+		[ "$#" -eq 1 ] || usage
+		[ -s "$API" ] || { echo "API key: missing"; exit 1; }
+		bytes=$(stat -c %s "$API")
+		[ "$bytes" -le 4098 ] ||
+			{ echo "API key file: invalid (too long)" >&2; exit 1; }
+		values=$(od -An -v -tu1 "$API" | awk '
+			{ for (i = 1; i <= NF; i++) {
+				n++
+				value[n] = $i
+				if ($i == 0) nul++
+				if ($i == 10 || $i == 13) newline++
+			}}
+			END {
+				end = n
+				while (end > 0 && (value[end] == 10 || value[end] == 13)) end--
+				for (i = 1; i <= end; i++) {
+					if (value[i] == 10 || value[i] == 13) internal = 1
+				}
+				printf "%d %d %d %d\n", end, nul, internal, newline
+			}')
+		IFS=' ' read -r length nul internal newline <<EOF
+$values
+EOF
+		[ "$nul" -eq 0 ] && [ "$internal" -eq 0 ] ||
+			{ echo "API key file: invalid (NUL or embedded line break)" >&2; exit 1; }
+		[ "$length" -ge 1 ] && [ "$length" -le 4096 ] ||
+			{ echo "API key file: invalid (empty or too long)" >&2; exit 1; }
+		fingerprint=$(
+			head -c "$length" "$API" |
+				sha256sum | awk '{print substr($1, 1, 12)}'
+		)
+		printf 'API key: %s bytes, SHA-256 prefix %s\n' "$length" "$fingerprint"
 		;;
 	update|download)
 		root_only

@@ -19,6 +19,24 @@ for script in \
 	bash -n "$script"
 done
 
+operator_control=$work/of-spotify-soloist
+sed "s#^API=/etc/openframe-spotify-soloist/api-key#API=$work/operator-key#" \
+	"$root/spotify-soloist/of-spotify-soloist" > "$operator_control"
+chmod 0755 "$operator_control"
+printf 'diagnostic-fixture\r\n' > "$work/operator-key"
+key_info=$("$operator_control" key-info)
+[ "$key_info" = \
+	"API key: 18 bytes, SHA-256 prefix $(printf 'diagnostic-fixture' | sha256sum | cut -c1-12)" ] ||
+	bad "key-info did not report the normalized byte length and digest"
+! grep -q 'diagnostic-fixture' <<< "$key_info" ||
+	bad "key-info disclosed the credential"
+printf 'bad\000key\n' > "$work/operator-key"
+if "$operator_control" key-info >"$work/key-info.out" 2>&1; then
+	bad "key-info accepted an embedded NUL"
+fi
+grep -q 'NUL or embedded line break' "$work/key-info.out" ||
+	bad "key-info did not explain the invalid credential"
+
 # ARM32 wrapper: exact guest loader, pinned shim preload, ALSA default and argv.
 runtime=$work/armhf
 archlib=$runtime/usr/lib/arm-linux-gnueabihf
@@ -152,6 +170,11 @@ grep -qx -- '--api-key' "$work/guest-argv.out" &&
 	grep -qx 'guest-only-credential' "$work/guest-argv.out" &&
 	grep -qx 'Open Frame' "$work/guest-argv.out" ||
 	bad "credential interposer did not inject the guest API key"
+expected=$(printf '%s\n' \
+	"$work/guest-argv" --api-key guest-only-credential \
+	--device-name 'Open Frame')
+[ "$(cat "$work/guest-argv.out")" = "$expected" ] ||
+	bad "credential interposer changed guest argv order"
 printf 'first\nsecond\n' > "$work/bad-credential"
 if qemu-arm -L /usr/arm-linux-gnueabihf \
 	-E "LD_PRELOAD=$work/credential-real.so" \
@@ -161,6 +184,15 @@ if qemu-arm -L /usr/arm-linux-gnueabihf \
 fi
 grep -q 'one non-empty line' "$work/bad-credential.out" ||
 	bad "invalid credential did not fail clearly"
+printf 'before\000after\n' > "$work/nul-credential"
+if qemu-arm -L /usr/arm-linux-gnueabihf \
+	-E "LD_PRELOAD=$work/credential-real.so" \
+	-E "OF_SOLOIST_CREDENTIAL=$work/nul-credential" \
+	"$work/guest-argv" >"$work/nul-credential.out" 2>&1; then
+	bad "credential interposer accepted an embedded NUL"
+fi
+grep -q 'NUL byte' "$work/nul-credential.out" ||
+	bad "embedded NUL failure was not explicit"
 
 # Acquisition: no network, mocked curl/tar/version boundaries, with a real tar
 # integrity/extraction path. Failed candidates never move the current binary.

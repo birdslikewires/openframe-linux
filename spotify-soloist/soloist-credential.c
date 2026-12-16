@@ -56,6 +56,8 @@ read_key(const char *path)
 		used += (size_t)n;
 	}
 	close(fd);
+	if (memchr(key, '\0', used))
+		fail("systemd credential contains a NUL byte");
 	key[used] = '\0';
 	while (used > 0 && (key[used - 1] == '\n' || key[used - 1] == '\r'))
 		key[--used] = '\0';
