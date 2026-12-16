@@ -243,11 +243,19 @@ success JSON to the client without delivering a second takeover request to
 Soloist. A different username, `resetUsers`, an incomplete request, or any
 request missing required addUser fields passes through unchanged.
 
-Only the username is retained in guest memory. Credential blobs, client keys,
-tokens and login IDs are never logged or persisted by the guard. A failed
-ZeroConf response clears the pending state; successful same-user suppression
-lasts for the life of the Soloist process and is reset by `resetUsers` or a
-different username.
+The service also derives the logged-in username from Soloist's own output and
+keeps only that username in a mode-0600 runtime file. The guest guard reads it
+before each ZeroConf decision, so an accepted login remains suppressed after
+the 60-second pending window. Logout, login failure, service exit and
+`resetUsers` remove the runtime state. Credential blobs, client keys, tokens and
+login IDs are never logged or persisted by the guard. A failed ZeroConf response
+clears the pending state; a different username passes through.
+
+If Soloist answers `action=getInfo` with an empty `activeUser`, the interposer
+fills that field from the same verified runtime state when a complete HTTP
+response is observed. It updates `Content-Length` and reports only the field
+state and whether a fill was applied in verbose diagnostics; usernames and
+credentials are not included.
 
 If a running build exits with status 10 (expired), the service performs one
 automatic refresh. It records that exact binary hash before the attempt; if
@@ -272,18 +280,23 @@ runtime change only with package updates.
   `openframe-spotify-soloist-armhf-runtime` and run the package test command.
 - Missing private QEMU: reinstall `openframe-spotify-soloist-qemu-arm`.
 - ALSA open/rate failure: the selected Settings, Audio output must be usable
-  through ALSA `default`; inspect `aplay -L` and test with `aplay -D default`.
-- Enable one-run shim diagnostics with a systemd drop-in:
+  through ALSA `default`; inspect the selected mode and device holders with
+  `of-audio status` and `aplay -L`, then test with `aplay -D default`. A `direct=yes`
+  DAC is intentionally exclusive; another service holding its PCM will produce
+  an open/busy failure. Stop that holder before retesting, for example
+  `sudo systemctl stop squeezelite.service`, without treating that as a
+  permanent Soloist fix. Mixed `dmix` output supports concurrent players.
+- Enable verbose Soloist, APULSE/ALSA and getInfo diagnostics, then follow the
+  journal:
 
   ```sh
-  sudo systemctl edit openframe-spotify-soloist.service
-  # [Service]
-  # Environment=APULSE_DIAG=1
-  sudo systemctl restart openframe-spotify-soloist.service
+  sudo of-spotify-soloist set-verbose on
   journalctl -u openframe-spotify-soloist.service
   ```
 
-  Diagnostics are prefixed `soloist-shim:` and do not print the API key.
+  The package enables `APULSE_DIAG=1` for this verbose run. Diagnostic lines do
+  not print the API key, ZeroConf credentials, or the active username. Disable
+  verbose mode with `sudo of-spotify-soloist set-verbose off` after diagnosis.
 - A newer Soloist that fails to find a Pulse symbol is an ABI change, not an
   OpenFrame ALSA issue. Keep the prior binary rollback and update the pinned
   shim only after revalidation of Soloist's symbol list.

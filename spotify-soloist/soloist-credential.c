@@ -9,6 +9,7 @@
 #include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -31,11 +32,16 @@ typedef ssize_t (*sendto_fn)(int, const void *, size_t, int,
 typedef ssize_t (*recv_fn)(int, void *, size_t, int);
 typedef ssize_t (*recvfrom_fn)(int, void *, size_t, int,
 	struct sockaddr *, socklen_t *);
+typedef ssize_t (*write_fn)(int, const void *, size_t);
+typedef ssize_t (*writev_fn)(int, const struct iovec *, int);
+typedef ssize_t (*sendmsg_fn)(int, const struct msghdr *, int);
+typedef ssize_t (*recvmsg_fn)(int, struct msghdr *, int);
 
 struct request_state {
 	int fd;
 	int bypass;
 	int suppressed;
+	int get_info;
 	size_t request_used;
 	size_t response_used;
 	char request[MAX_REQUEST + 1];
@@ -53,6 +59,7 @@ static struct request_state requests[MAX_FDS];
 static char active_user[MAX_USER];
 static enum login_state active_state;
 static long long pending_until_ms;
+static int runtime_state_seen;
 static int hook_lock;
 
 static void
@@ -213,6 +220,101 @@ same_user(const char *left, const char *right)
 }
 
 static int
+diagnostics_enabled(void)
+{
+	const char *value = getenv("APULSE_DIAG");
+
+	return value && strcmp(value, "1") == 0;
+}
+
+static int
+valid_runtime_user(const char *user, size_t length)
+{
+	size_t i;
+
+	if (!length || length > MAX_USER - 1)
+		return 0;
+	for (i = 0; i < length; i++) {
+		unsigned char c = (unsigned char)user[i];
+
+		if (c < 0x21 || c == 0x7f)
+			return 0;
+	}
+	return 1;
+}
+
+static int
+read_runtime_user(char *user, size_t size)
+{
+	const char *path = getenv("OF_SOLOIST_LOGIN_STATE");
+	struct stat st;
+	char buffer[MAX_USER + 1];
+	size_t used = 0;
+	ssize_t n;
+	int fd;
+
+	if (!path || !path[0])
+		return 0;
+	fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	if (fd < 0)
+		return 0;
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+	    st.st_size < 1 || st.st_size > MAX_USER) {
+		close(fd);
+		return 0;
+	}
+	while (used < (size_t)st.st_size && used < sizeof(buffer) - 1) {
+		n = read(fd, buffer + used, (size_t)st.st_size - used);
+		if (n == 0)
+			break;
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			close(fd);
+			return 0;
+		}
+		used += (size_t)n;
+	}
+	close(fd);
+	while (used > 0 && (buffer[used - 1] == '\n' ||
+	    buffer[used - 1] == '\r'))
+		used--;
+	if (!valid_runtime_user(buffer, used))
+		return 0;
+	buffer[used] = '\0';
+	snprintf(user, size, "%s", buffer);
+	return 1;
+}
+
+static void
+load_runtime_login_state(void)
+{
+	char user[MAX_USER];
+
+	if (read_runtime_user(user, sizeof(user))) {
+		runtime_state_seen = 1;
+		strncpy(active_user, user, sizeof(active_user) - 1);
+		active_user[sizeof(active_user) - 1] = '\0';
+		active_state = LOGIN_ACCEPTED;
+		pending_until_ms = 0;
+	} else if (runtime_state_seen) {
+		active_state = LOGIN_NONE;
+		active_user[0] = '\0';
+		pending_until_ms = 0;
+	}
+}
+
+static void
+clear_runtime_login_state(void)
+{
+	const char *path = getenv("OF_SOLOIST_LOGIN_STATE");
+
+	if (path && path[0])
+		(void)unlink(path);
+	runtime_state_seen = 0;
+}
+
+static int
 parse_size(const char *request, const char *headers_end)
 {
 	const char *line = request;
@@ -276,6 +378,37 @@ request_complete(struct request_state *state)
 }
 
 static int
+request_get_info(struct request_state *state)
+{
+	char *headers_end = strstr(state->request, "\r\n\r\n");
+	char *line_end = strstr(state->request, "\r\n");
+	char *query = line_end ?
+		memchr(state->request, '?', (size_t)(line_end - state->request)) :
+		NULL;
+	char *target_end = query ?
+		memchr(query, ' ', (size_t)(line_end - query)) : NULL;
+	char *body = headers_end ? headers_end + 4 : NULL;
+	size_t body_len = body ? state->request_used -
+		(size_t)(body - state->request) : 0;
+	size_t query_len = query && target_end ?
+		(size_t)(target_end - query - 1) : 0;
+	char action[32];
+	int content_length;
+	int action_len;
+
+	if (!headers_end || !line_end)
+		return 0;
+	content_length = parse_size(state->request, headers_end);
+	if (content_length >= 0 && (size_t)content_length < body_len)
+		body_len = (size_t)content_length;
+	action_len = form_field(body, body_len, "action", action, sizeof(action));
+	if (action_len < 0 && query)
+		action_len = form_field(query + 1, query_len,
+			"action", action, sizeof(action));
+	return action_len >= 0 && strcmp(action, "getInfo") == 0;
+}
+
+static int
 request_user(struct request_state *state, char *user, int reset_user)
 {
 	char *headers_end = strstr(state->request, "\r\n\r\n");
@@ -305,10 +438,12 @@ request_user(struct request_state *state, char *user, int reset_user)
 			"action", action, sizeof(action));
 		query_has_action = 1;
 	}
+
 	if (action_len >= 0 && strcmp(action, "resetUsers") == 0) {
 		active_state = LOGIN_NONE;
 		active_user[0] = '\0';
 		pending_until_ms = 0;
+		clear_runtime_login_state();
 		return 0;
 	}
 	if (action_len < 0 || strcmp(action, "addUser") != 0)
@@ -358,6 +493,8 @@ guard_request(struct request_state *state)
 	char user[MAX_USER];
 	long long now;
 
+	load_runtime_login_state();
+	state->get_info = request_get_info(state);
 	if (!request_user(state, user, 0))
 		return 0;
 	strncpy(state->user, user, sizeof(state->user) - 1);
@@ -447,6 +584,187 @@ guard_response(int fd, const void *buffer, size_t length)
 	unlock_hooks();
 }
 
+static const char *
+json_active_user(const char *body, size_t body_length, size_t *value_length)
+{
+	const char *field = body;
+	const char *end = body + body_length;
+	static const char marker[] = "\"activeUser\"";
+
+	while (field < end) {
+		const char *colon;
+		const char *quote;
+		const char *value_end;
+
+		field = memmem(field, (size_t)(end - field),
+			marker, sizeof(marker) - 1);
+		if (!field)
+			return NULL;
+		colon = field + sizeof(marker) - 1;
+		while (colon < end && (*colon == ' ' || *colon == '\t' ||
+		    *colon == '\r' || *colon == '\n'))
+			colon++;
+		if (colon >= end || *colon++ != ':') {
+			field++;
+			continue;
+		}
+		while (colon < end && (*colon == ' ' || *colon == '\t' ||
+		    *colon == '\r' || *colon == '\n'))
+			colon++;
+		if (colon >= end || *colon != '"') {
+			field++;
+			continue;
+		}
+		quote = colon + 1;
+		value_end = memchr(quote, '"', (size_t)(end - quote));
+		if (!value_end)
+			return NULL;
+		*value_length = (size_t)(value_end - quote);
+		return quote;
+	}
+	return NULL;
+}
+
+static size_t
+json_escaped_length(const char *value)
+{
+	size_t length = 0;
+
+	for (; *value; value++) {
+		unsigned char c = (unsigned char)*value;
+
+		length += c == '"' || c == '\\' || c < 0x20 ? 2 : 1;
+	}
+	return length;
+}
+
+static char *
+json_escape(char *out, const char *value)
+{
+	for (; *value; value++) {
+		unsigned char c = (unsigned char)*value;
+
+		if (c == '"' || c == '\\')
+			*out++ = '\\';
+		*out++ = (char)c;
+	}
+	return out;
+}
+
+static const char *
+find_content_length(const char *buffer, const char *headers_end,
+	const char **length_end)
+{
+	const char *line = buffer;
+
+	while (line < headers_end) {
+		const char *end = memmem(line, (size_t)(headers_end - line),
+			"\r\n", 2);
+
+		if (!end)
+			return NULL;
+		if ((size_t)(end - line) >= 15 &&
+		    strncasecmp(line, "Content-Length:", 15) == 0) {
+			const char *start = line + 15;
+
+			while (start < end &&
+			    (*start == ' ' || *start == '\t'))
+				start++;
+			*length_end = end;
+			return start;
+		}
+		line = end + 2;
+	}
+	return NULL;
+}
+
+static char *
+prepare_get_info_response(int fd, const char *buffer, size_t length,
+	size_t *prepared_length)
+{
+	const char *headers_end = memmem(buffer, length, "\r\n\r\n", 4);
+	const char *content_length;
+	const char *length_start;
+	const char *length_end;
+	const char *active;
+	const char *body;
+	char runtime_user[MAX_USER];
+	char number[32];
+	struct request_state *state;
+	char *prepared;
+	char *out;
+	char *end;
+	size_t active_length = 0;
+	size_t body_length;
+	size_t new_body_length;
+	size_t old_length;
+	size_t final_length;
+	long parsed_length;
+	int get_info;
+	int corrected = 0;
+
+	*prepared_length = length;
+	lock_hooks();
+	state = state_find(fd);
+	get_info = state && state->get_info;
+	unlock_hooks();
+	if (!get_info || !headers_end)
+		return NULL;
+	body = headers_end + 4;
+	content_length = find_content_length(buffer, headers_end, &length_end);
+	if (!content_length)
+		return NULL;
+	length_start = content_length;
+	if ((size_t)(length_end - length_start) >= sizeof(number))
+		return NULL;
+	memcpy(number, length_start, (size_t)(length_end - length_start));
+	number[length_end - length_start] = '\0';
+	errno = 0;
+	parsed_length = strtol(number, &end, 10);
+	if (errno || parsed_length < 0 || !end || *end != '\0' ||
+	    (size_t)parsed_length > MAX_RESPONSE)
+		return NULL;
+	old_length = (size_t)parsed_length;
+	if (old_length != length - (size_t)(body - buffer))
+		return NULL;
+	body_length = old_length;
+	active = json_active_user(body, body_length, &active_length);
+	if (active && active_length == 0 && read_runtime_user(runtime_user,
+	    sizeof(runtime_user))) {
+		size_t escaped = json_escaped_length(runtime_user);
+		size_t number_space = 32;
+
+		new_body_length = body_length + escaped;
+		final_length = length + escaped + number_space;
+		prepared = malloc(final_length + 1);
+		if (!prepared)
+			return NULL;
+		out = prepared;
+		memcpy(out, buffer, (size_t)(length_start - buffer));
+		out += length_start - buffer;
+		out += snprintf(out, number_space, "%zu", new_body_length);
+		memcpy(out, length_end, (size_t)((body) - length_end));
+		out += body - length_end;
+		memcpy(out, body, (size_t)(active - body));
+		out += active - body;
+		out = json_escape(out, runtime_user);
+		memcpy(out, active, (size_t)(body + body_length - active));
+		out += body + body_length - active;
+		*out = '\0';
+		*prepared_length = (size_t)(out - prepared);
+		corrected = 1;
+	} else {
+		prepared = NULL;
+	}
+	if (diagnostics_enabled())
+		fprintf(stderr,
+			"soloist-credential: getInfo response activeUser=%s "
+			"runtime-fill=%s status=complete\n",
+			active ? (active_length ? "present" : "empty") : "missing",
+			corrected ? "applied" : "not-applied");
+	return prepared;
+}
+
 ssize_t
 recv(int fd, void *buffer, size_t length, int flags)
 {
@@ -472,6 +790,33 @@ recvfrom(int fd, void *buffer, size_t length, int flags,
 	return guard_receive(fd, buffer, length, flags, received);
 }
 
+ssize_t
+recvmsg(int fd, struct msghdr *message, int flags)
+{
+	recvmsg_fn real_recvmsg = (recvmsg_fn)dlsym(RTLD_NEXT, "recvmsg");
+	ssize_t received;
+	size_t remaining;
+	int i;
+
+	if (!real_recvmsg)
+		return -1;
+	received = real_recvmsg(fd, message, flags);
+	if (received <= 0)
+		return received;
+	remaining = (size_t)received;
+	for (i = 0; i < (int)message->msg_iovlen && remaining; i++) {
+		size_t count = message->msg_iov[i].iov_len;
+
+		if (count > remaining)
+			count = remaining;
+		if (guard_receive(fd, message->msg_iov[i].iov_base,
+		    count, flags, (ssize_t)count) == 0)
+			return 0;
+		remaining -= count;
+	}
+	return received;
+}
+
 static int
 fd_suppressed(int fd)
 {
@@ -489,14 +834,23 @@ ssize_t
 send(int fd, const void *buffer, size_t length, int flags)
 {
 	send_fn real_send = (send_fn)dlsym(RTLD_NEXT, "send");
+	char *prepared;
+	size_t prepared_length;
 	ssize_t sent;
 
 	if (!real_send)
 		return -1;
 	if (fd_suppressed(fd))
 		return (ssize_t)length;
-	guard_response(fd, buffer, length);
-	sent = real_send(fd, buffer, length, flags);
+	prepared = prepare_get_info_response(fd, buffer, length,
+		&prepared_length);
+	sent = real_send(fd, prepared ? prepared : buffer,
+		prepared ? prepared_length : length, flags);
+	if (prepared && sent == (ssize_t)prepared_length)
+		sent = (ssize_t)length;
+	else if (sent > 0 && !prepared)
+		guard_response(fd, buffer, (size_t)sent);
+	free(prepared);
 	return sent;
 }
 
@@ -505,14 +859,141 @@ sendto(int fd, const void *buffer, size_t length, int flags,
 	const struct sockaddr *address, socklen_t address_len)
 {
 	sendto_fn real_sendto = (sendto_fn)dlsym(RTLD_NEXT, "sendto");
+	char *prepared;
+	size_t prepared_length;
 	ssize_t sent;
 
 	if (!real_sendto)
 		return -1;
 	if (fd_suppressed(fd))
 		return (ssize_t)length;
-	guard_response(fd, buffer, length);
-	sent = real_sendto(fd, buffer, length, flags, address, address_len);
+	prepared = prepare_get_info_response(fd, buffer, length,
+		&prepared_length);
+	sent = real_sendto(fd, prepared ? prepared : buffer,
+		prepared ? prepared_length : length, flags, address, address_len);
+	if (prepared && sent == (ssize_t)prepared_length)
+		sent = (ssize_t)length;
+	else if (sent > 0 && !prepared)
+		guard_response(fd, buffer, (size_t)sent);
+	free(prepared);
+	return sent;
+}
+
+ssize_t
+write(int fd, const void *buffer, size_t length)
+{
+	write_fn real_write = (write_fn)dlsym(RTLD_NEXT, "write");
+	char *prepared;
+	size_t prepared_length;
+	ssize_t sent;
+
+	if (!real_write)
+		return -1;
+	if (fd_suppressed(fd))
+		return (ssize_t)length;
+	prepared = prepare_get_info_response(fd, buffer, length,
+		&prepared_length);
+	sent = real_write(fd, prepared ? prepared : buffer,
+		prepared ? prepared_length : length);
+	if (prepared && sent == (ssize_t)prepared_length)
+		sent = (ssize_t)length;
+	else if (sent > 0 && !prepared)
+		guard_response(fd, buffer, (size_t)sent);
+	free(prepared);
+	return sent;
+}
+
+static char *
+flatten_iov(const struct iovec *vectors, int count, size_t *length)
+{
+	char *flat;
+	char *out;
+	int i;
+
+	*length = 0;
+	for (i = 0; i < count; i++) {
+		if (vectors[i].iov_len > MAX_RESPONSE - *length)
+			return NULL;
+		*length += vectors[i].iov_len;
+	}
+	flat = malloc(*length + 1);
+	if (!flat)
+		return NULL;
+	out = flat;
+	for (i = 0; i < count; i++) {
+		memcpy(out, vectors[i].iov_base, vectors[i].iov_len);
+		out += vectors[i].iov_len;
+	}
+	flat[*length] = '\0';
+	return flat;
+}
+
+ssize_t
+writev(int fd, const struct iovec *vectors, int count)
+{
+	writev_fn real_writev = (writev_fn)dlsym(RTLD_NEXT, "writev");
+	char *flat;
+	char *prepared;
+	size_t length;
+	size_t prepared_length;
+	ssize_t sent;
+
+	if (!real_writev)
+		return -1;
+	flat = flatten_iov(vectors, count, &length);
+	prepared = flat ? prepare_get_info_response(fd, flat, length,
+		&prepared_length) : NULL;
+	if (prepared) {
+		write_fn real_write = (write_fn)dlsym(RTLD_NEXT, "write");
+
+		sent = real_write ? real_write(fd, prepared, prepared_length) : -1;
+		if (sent == (ssize_t)prepared_length)
+			sent = (ssize_t)length;
+		free(prepared);
+		free(flat);
+		return sent;
+	}
+	sent = real_writev(fd, vectors, count);
+	if (sent > 0 && flat)
+		guard_response(fd, flat, (size_t)(sent < (ssize_t)length ?
+			sent : (ssize_t)length));
+	free(flat);
+	return sent;
+}
+
+ssize_t
+sendmsg(int fd, const struct msghdr *message, int flags)
+{
+	sendmsg_fn real_sendmsg = (sendmsg_fn)dlsym(RTLD_NEXT, "sendmsg");
+	char *flat;
+	char *prepared;
+	size_t length;
+	size_t prepared_length;
+	ssize_t sent;
+
+	if (!real_sendmsg)
+		return -1;
+	flat = flatten_iov(message->msg_iov, (int)message->msg_iovlen, &length);
+	prepared = flat ? prepare_get_info_response(fd, flat, length,
+		&prepared_length) : NULL;
+	if (prepared) {
+		struct iovec vector = { prepared, prepared_length };
+		struct msghdr replacement = *message;
+
+		replacement.msg_iov = &vector;
+		replacement.msg_iovlen = 1;
+		sent = real_sendmsg(fd, &replacement, flags);
+		if (sent == (ssize_t)prepared_length)
+			sent = (ssize_t)length;
+		free(prepared);
+		free(flat);
+		return sent;
+	}
+	sent = real_sendmsg(fd, message, flags);
+	if (sent > 0 && flat)
+		guard_response(fd, flat, (size_t)(sent < (ssize_t)length ?
+			sent : (ssize_t)length));
+	free(flat);
 	return sent;
 }
 

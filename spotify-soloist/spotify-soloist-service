@@ -8,6 +8,8 @@ set -u
 SOLOIST=${OF_SOLOIST_WRAPPER:-/usr/lib/openframe-spotify-soloist/soloist-qemu}
 ACQUIRE=${OF_SOLOIST_ACQUIRE:-/usr/lib/openframe-spotify-soloist/soloist-acquire}
 STATE=${OF_SOLOIST_STATE_DIR:-/var/lib/openframe-spotify-soloist}
+RUNTIME=${OF_SOLOIST_RUNTIME_DIR:-${RUNTIME_DIRECTORY:-/run/openframe-spotify-soloist}}
+LOGIN_STATE=${OF_SOLOIST_LOGIN_STATE:-$RUNTIME/login-state}
 PLAYER_NAME=${OF_SOLOIST_PLAYER_NAME:-/etc/openframe/player-name}
 BIN=$STATE/bin/soloist
 REFRESH_MARKER=$STATE/expiry-refresh.sha256
@@ -16,7 +18,10 @@ EXTRA_ARGS=()
 
 case "${OF_SOLOIST_VERBOSE:-0}" in
 	0) ;;
-	1) EXTRA_ARGS+=(--verbose) ;;
+	1)
+		EXTRA_ARGS+=(--verbose)
+		export APULSE_DIAG=1
+		;;
 	*)
 		echo "openframe-spotify-soloist: OF_SOLOIST_VERBOSE must be 0 or 1" >&2
 		exit 78
@@ -28,6 +33,9 @@ cleanup() {
 	trap - EXIT TERM INT
 	[ -n "$CHILD" ] && kill "$CHILD" 2>/dev/null
 	[ -n "$CHILD" ] && wait "$CHILD" 2>/dev/null
+	[ -n "${TRACKER:-}" ] && kill "$TRACKER" 2>/dev/null
+	[ -n "${TRACKER:-}" ] && wait "$TRACKER" 2>/dev/null
+	rm -f "$LOGIN_STATE" "${OUTPUT_FIFO:-}"
 	exit "$status"
 }
 trap cleanup EXIT
@@ -43,6 +51,9 @@ fi
 
 mkdir -p "$STATE/bin" "$STATE/staging" "$STATE/data" "$STATE/cache"
 chmod 0700 "$STATE/bin" "$STATE/staging" "$STATE/data" "$STATE/cache"
+mkdir -p "$RUNTIME"
+chmod 0700 "$RUNTIME"
+rm -f "$LOGIN_STATE"
 
 echo "openframe-spotify-soloist: ensuring the official ARM32 Soloist binary is installed"
 if ! OF_SOLOIST_ROOT="$STATE" "$ACQUIRE" ensure; then
@@ -51,17 +62,46 @@ if ! OF_SOLOIST_ROOT="$STATE" "$ACQUIRE" ensure; then
 	exit 75
 fi
 
+track_output() {
+	local line user tmp
+
+	while IFS= read -r line; do
+		printf '%s\n' "$line"
+		case "$line" in
+			*"logged in as "*)
+				user=${line##*"logged in as "}
+				user=${user%%[[:space:]]*}
+				[ -n "$user" ] && [ "${#user}" -le 255 ] || continue
+				tmp=$LOGIN_STATE.$$
+				(umask 077; printf '%s\n' "$user" > "$tmp") &&
+					mv -f "$tmp" "$LOGIN_STATE"
+				;;
+			*"login failed:"*|*"logged out"*|*"LOGGED_OUT"*)
+				rm -f "$LOGIN_STATE"
+				;;
+		esac
+	done
+}
+
 run_soloist() {
+	OUTPUT_FIFO=$RUNTIME/soloist-output
+	rm -f "$OUTPUT_FIFO" "$LOGIN_STATE"
+	mkfifo -m 0600 "$OUTPUT_FIFO"
+	track_output < "$OUTPUT_FIFO" &
+	TRACKER=$!
 	OF_SOLOIST_BINARY="$BIN" "$SOLOIST" \
 		"${EXTRA_ARGS[@]}" \
 		--device-name "$DEVICE_NAME" \
 		--data-dir "$STATE/data" \
 		--cache-dir "$STATE/cache" \
-		--ws 127.0.0.1:9878 &
+		--ws 127.0.0.1:9878 > "$OUTPUT_FIFO" 2>&1 &
 	CHILD=$!
 	wait "$CHILD"
 	status=$?
 	CHILD=""
+	wait "$TRACKER"
+	TRACKER=""
+	rm -f "$OUTPUT_FIFO" "$LOGIN_STATE"
 	return "$status"
 }
 

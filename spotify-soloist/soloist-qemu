@@ -13,6 +13,7 @@ CREDENTIAL_SHIM=${OF_SOLOIST_CREDENTIAL_SHIM:-/usr/lib/openframe-spotify-soloist
 SOLOIST=${OF_SOLOIST_BINARY:-/var/lib/openframe-spotify-soloist/bin/soloist}
 HOST_ARCH=${OF_SOLOIST_HOST_ARCH:-}
 CREDENTIAL=${OF_SOLOIST_CREDENTIAL:-}
+LOGIN_STATE=${OF_SOLOIST_LOGIN_STATE:-}
 
 fail() {
 	echo "openframe-spotify-soloist: $*" >&2
@@ -53,7 +54,9 @@ done
 # the guest, where the preload libraries resolve the isolated ARMhf runtime.
 unset LD_PRELOAD LD_LIBRARY_PATH API_KEY APULSE_EXTERNAL_VOLUME OF_SOLOIST_VERBOSE
 HOST_CREDENTIAL=$CREDENTIAL
+HOST_LOGIN_STATE=$LOGIN_STATE
 unset OF_SOLOIST_CREDENTIAL
+unset OF_SOLOIST_LOGIN_STATE
 APULSE_PLAYBACK_DEVICE=default
 export APULSE_PLAYBACK_DEVICE
 
@@ -72,10 +75,15 @@ case "$CREDENTIAL" in
 	/run/credentials/openframe-spotify-soloist.service/soloist-api-key) ;;
 	*) fail "invalid systemd credential path" ;;
 esac
+case "$LOGIN_STATE" in
+	/run/openframe-spotify-soloist/login-state) ;;
+	*) fail "invalid runtime login-state path" ;;
+esac
 
 exec "$QEMU" -L "$SYSROOT" \
 	-E "LD_PRELOAD=$CREDENTIAL_SHIM:$SHIM" \
 	-E "LD_LIBRARY_PATH=$ARCHLIB" \
 	-E "OF_SOLOIST_CREDENTIAL=$HOST_CREDENTIAL" \
+	-E "OF_SOLOIST_LOGIN_STATE=$HOST_LOGIN_STATE" \
 	"$LOADER" --library-path "$ARCHLIB" \
 	"$SOLOIST" "$@"

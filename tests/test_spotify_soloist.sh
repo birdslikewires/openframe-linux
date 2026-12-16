@@ -102,6 +102,7 @@ OF_SOLOIST_HOST_ARCH=i386 \
 	OF_SOLOIST_SHIM="$work/libpulse.so.0" \
 	OF_SOLOIST_CREDENTIAL_SHIM="$work/libsoloist-credential.so.0" \
 	OF_SOLOIST_CREDENTIAL=/run/credentials/openframe-spotify-soloist.service/soloist-api-key \
+	OF_SOLOIST_LOGIN_STATE=/run/openframe-spotify-soloist/login-state \
 	OF_SOLOIST_BINARY="$work/soloist" \
 	OF_SOLOIST_QEMU_ENV="$work/qemu.env" \
 	OF_SOLOIST_QEMU_ARGS="$work/qemu.args" \
@@ -123,6 +124,7 @@ grep -qx "$loader" "$work/qemu.args" &&
 grep -qx "LD_LIBRARY_PATH=$archlib" "$work/qemu.args" &&
 	grep -qx "$work/soloist" "$work/qemu.args" &&
 	grep -qx 'OF_SOLOIST_CREDENTIAL=/run/credentials/openframe-spotify-soloist.service/soloist-api-key' "$work/qemu.args" &&
+grep -qx 'OF_SOLOIST_LOGIN_STATE=/run/openframe-spotify-soloist/login-state' "$work/qemu.args" &&
 	! grep -q -- '--api-key' "$work/qemu.args" &&
 	! grep -q 'direct-qemu-key' "$work/qemu.args" &&
 	! grep -q 'soloist-launcher' "$work/qemu.args" ||
@@ -367,6 +369,190 @@ qemu-arm -L /usr/arm-linux-gnueabihf \
 	"$work/zeroconf-guard" ||
 	bad "ZeroConf duplicate addUser guard failed"
 
+# Persistent service state survives the short pending window. Exercise recvmsg
+# and every response write path against a complete getInfo response.
+cat > "$work/persistent-guard.c" <<'PERSISTENT'
+#define _GNU_SOURCE
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <unistd.h>
+
+static int
+check(int condition, const char *message)
+{
+	if (!condition) {
+		fprintf(stderr, "persistent guard test: %s\n", message);
+		return 1;
+	}
+	return 0;
+}
+
+static int
+send_all(int fd, const char *value, size_t length)
+{
+	size_t sent = 0;
+
+	while (sent < length) {
+		ssize_t n = write(fd, value + sent, length - sent);
+		if (n <= 0)
+			return -1;
+		sent += (size_t)n;
+	}
+	return 0;
+}
+
+static int
+make_add_user(char *request, size_t size, const char *user)
+{
+	static const char prefix[] =
+		"action=addUser&blob=secret-blob&clientKey=client-secret&"
+		"tokenType=accesstoken&userName=";
+	size_t body_length = sizeof(prefix) - 1 + strlen(user);
+
+	return snprintf(request, size,
+		"POST /zc HTTP/1.1\r\nContent-Length: %zu\r\n\r\n%s%s",
+		body_length, prefix, user);
+}
+
+static int
+get_info(int mode)
+{
+	static const char request[] =
+		"GET /zc?action=getInfo HTTP/1.1\r\nHost: localhost\r\n\r\n";
+	static const char body[] =
+		"{\"status\":101,\"activeUser\":\"\",\"deviceType\":\"Connect\"}";
+	static const char expected[] =
+		"\"activeUser\":\"persisted-user\"";
+	char response[1024];
+	char received[2048];
+	char request_buffer[1024];
+	struct iovec input = { request_buffer, sizeof(request_buffer) };
+	struct msghdr message = { 0 };
+	struct iovec vectors[2];
+	int pair[2];
+	int length;
+	ssize_t n;
+	int failed = 0;
+
+	length = snprintf(response, sizeof(response),
+		"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+		"Content-Length: %zu\r\n\r\n%s", strlen(body), body);
+	failed |= check(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0,
+		"getInfo socket setup failed");
+	failed |= check(send_all(pair[0], request, sizeof(request) - 1) == 0,
+		"getInfo request send failed");
+	message.msg_iov = &input;
+	message.msg_iovlen = 1;
+	n = recvmsg(pair[1], &message, 0);
+	failed |= check(n == (ssize_t)(sizeof(request) - 1),
+		"recvmsg did not observe the complete getInfo request");
+	vectors[0].iov_base = response;
+	vectors[0].iov_len = (size_t)length / 2;
+	vectors[1].iov_base = response + vectors[0].iov_len;
+	vectors[1].iov_len = (size_t)length - vectors[0].iov_len;
+	if (mode == 0)
+		n = write(pair[1], response, (size_t)length);
+	else if (mode == 1)
+		n = writev(pair[1], vectors, 2);
+	else {
+		struct iovec output = { response, (size_t)length };
+		struct msghdr outgoing = { 0 };
+
+		outgoing.msg_iov = &output;
+		outgoing.msg_iovlen = 1;
+		n = sendmsg(pair[1], &outgoing, 0);
+	}
+	failed |= check(n > 0, "getInfo response write failed");
+	n = recv(pair[0], received, sizeof(received), 0);
+	failed |= check(n > 0 &&
+		memmem(received, (size_t)n, expected, sizeof(expected) - 1),
+		"empty activeUser was not filled");
+	failed |= check(!memmem(received, (size_t)n,
+		"client-secret", sizeof("client-secret") - 1),
+		"getInfo response disclosed request secrets");
+	close(pair[0]);
+	close(pair[1]);
+	return failed ? 1 : 0;
+}
+
+int
+main(void)
+{
+	static const char reset[] =
+		"POST /zc HTTP/1.1\r\nContent-Length: 17\r\n\r\n"
+		"action=resetUsers";
+	const char *state_path = getenv("OF_SOLOIST_LOGIN_STATE");
+	char request[1024];
+	char received[1024];
+	struct iovec input = { received, sizeof(received) };
+	struct msghdr incoming = { 0 };
+	int pair[2];
+	int length;
+	ssize_t n;
+	FILE *state;
+	int failed = 0;
+
+	failed |= check(state_path != NULL, "login-state path is missing");
+	state = fopen(state_path, "w");
+	failed |= check(state != NULL, "cannot create login-state");
+	if (state) {
+		fputs("persisted-user\n", state);
+		fclose(state);
+	}
+
+	length = make_add_user(request, sizeof(request), "persisted-user");
+	incoming.msg_iov = &input;
+	incoming.msg_iovlen = 1;
+	failed |= check(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0,
+		"persistent duplicate socket setup failed");
+	failed |= check(send_all(pair[0], request, (size_t)length) == 0,
+		"persistent duplicate send failed");
+	n = recvmsg(pair[1], &incoming, 0);
+	failed |= check(n == 0, "persistent same-user request reached Soloist");
+	n = recv(pair[0], received, sizeof(received), 0);
+	failed |= check(n > 0 &&
+		memmem(received, (size_t)n, "\"status\":101", 12),
+		"persistent duplicate did not receive status 101");
+	close(pair[0]);
+	close(pair[1]);
+
+	failed |= get_info(0);
+	failed |= get_info(1);
+	failed |= get_info(2);
+
+	failed |= check(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0,
+		"reset socket setup failed");
+	failed |= check(send_all(pair[0], reset, sizeof(reset) - 1) == 0,
+		"reset request send failed");
+	n = recv(pair[1], received, sizeof(received), 0);
+	failed |= check(n > 0, "reset request did not pass through");
+	failed |= check(access(state_path, F_OK) != 0,
+		"reset did not clear runtime login state");
+	close(pair[0]);
+	close(pair[1]);
+	return failed ? 1 : 0;
+}
+PERSISTENT
+arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror \
+	-o "$work/persistent-guard" "$work/persistent-guard.c"
+printf 'persisted-user\n' > "$work/login-state"
+qemu-arm -L /usr/arm-linux-gnueabihf \
+	-E "LD_PRELOAD=$work/credential-real.so" \
+	-E "OF_SOLOIST_CREDENTIAL=$work/guest-credential" \
+	-E "OF_SOLOIST_LOGIN_STATE=$work/login-state" \
+	-E "APULSE_DIAG=1" \
+	"$work/persistent-guard" >"$work/persistent-guard.out" 2>&1 ||
+	bad "persistent login state or getInfo handling failed"
+grep -q 'getInfo response activeUser=empty runtime-fill=applied' \
+	"$work/persistent-guard.out" ||
+	bad "getInfo diagnostics did not report the safe runtime fill"
+! grep -q 'persisted-user' "$work/persistent-guard.out" ||
+	bad "getInfo diagnostics disclosed the username"
+
 # Acquisition: no network, mocked curl/tar/version boundaries, with a real tar
 # integrity/extraction path. Failed candidates never move the current binary.
 acq=$work/acquire
@@ -481,20 +667,41 @@ cat > "$work/soloist-start" <<'START'
 #!/bin/sh
 printf 'API_KEY=%s\nOF_SOLOIST_CREDENTIAL=%s\n' \
 	"${API_KEY-unset}" "${OF_SOLOIST_CREDENTIAL-unset}" > "$OF_SOLOIST_START_ENV"
+printf 'APULSE_DIAG=%s\n' "${APULSE_DIAG-unset}" >> "$OF_SOLOIST_START_ENV"
 : > "$OF_SOLOIST_START_ARGS"
 for arg; do printf '%s\n' "$arg" >> "$OF_SOLOIST_START_ARGS"; done
 echo run >> "$OF_SOLOIST_START_COUNT"
+echo 'logged in as persistent-service-user'
+i=0
+while [ "$i" -lt 100 ] && [ ! -s "$OF_SOLOIST_LOGIN_STATE" ]; do
+	sleep 0.01
+	i=$((i + 1))
+done
+[ -s "$OF_SOLOIST_LOGIN_STATE" ] &&
+	cp "$OF_SOLOIST_LOGIN_STATE" "$OF_SOLOIST_LOGIN_SEEN"
+echo 'logged out'
+i=0
+while [ "$i" -lt 100 ] && [ -e "$OF_SOLOIST_LOGIN_STATE" ]; do
+	sleep 0.01
+	i=$((i + 1))
+done
+[ ! -e "$OF_SOLOIST_LOGIN_STATE" ] && : > "$OF_SOLOIST_LOGOUT_SEEN"
 START
 chmod 0755 "$work/soloist-start"
+mkdir -p "$work/runtime"
 OF_SOLOIST_WRAPPER="$work/soloist-start" \
 	OF_SOLOIST_ACQUIRE="$work/soloist-acquire-mock" \
 	OF_SOLOIST_STATE_DIR="$state" \
+	OF_SOLOIST_RUNTIME_DIR="$work/runtime" \
+	OF_SOLOIST_LOGIN_STATE="$work/runtime/login-state" \
 	OF_SOLOIST_PLAYER_NAME="$work/player-name" \
 	OF_SOLOIST_CREDENTIAL=/run/credentials/openframe-spotify-soloist.service/soloist-api-key \
 	OF_SOLOIST_VERBOSE=1 \
 	OF_SOLOIST_START_ENV="$work/start.env" \
 	OF_SOLOIST_START_ARGS="$work/start.args" \
 	OF_SOLOIST_START_COUNT="$work/start.count" \
+	OF_SOLOIST_LOGIN_SEEN="$work/login.seen" \
+	OF_SOLOIST_LOGOUT_SEEN="$work/logout.seen" \
 	OF_SOLOIST_ACQUIRE_LOG="$work/acquire.log" \
 	"$root/spotify-soloist/spotify-soloist-service" >"$work/service.log" 2>&1
 [ "$(wc -l < "$work/start.count")" -eq 1 ] || bad "service did not exec exactly one Soloist"
@@ -502,6 +709,12 @@ grep -qx ensure "$work/acquire.log" || bad "service did not ensure Soloist befor
 grep -qx 'API_KEY=unset' "$work/start.env" || bad "API key remained in the service environment"
 grep -qx 'OF_SOLOIST_CREDENTIAL=/run/credentials/openframe-spotify-soloist.service/soloist-api-key' \
 	"$work/start.env" || bad "service did not pass the credential path"
+grep -qx 'APULSE_DIAG=1' "$work/start.env" ||
+	bad "verbose mode did not enable APULSE diagnostics"
+grep -qx 'persistent-service-user' "$work/login.seen" ||
+	bad "service did not persist Soloist's logged-in user"
+[ -e "$work/logout.seen" ] ||
+	bad "service did not clear the persisted user after logout"
 grep -qx 'Kitchen Frame' "$work/start.args" ||
 	bad "service did not pass the OpenFrame name"
 grep -qx -- '--verbose' "$work/start.args" ||
