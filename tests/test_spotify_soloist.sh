@@ -572,8 +572,10 @@ qemu-arm -L /usr/arm-linux-gnueabihf \
 	-E "OF_SOLOIST_CREDENTIAL=$work/guest-credential" \
 	-E "OF_SOLOIST_LOGIN_STATE=$work/login-state" \
 	-E "APULSE_DIAG=1" \
-	"$work/persistent-guard" >"$work/persistent-guard.out" 2>&1 ||
-	bad "persistent login state or getInfo handling failed"
+	"$work/persistent-guard" >"$work/persistent-guard.out" 2>&1 || {
+		cat "$work/persistent-guard.out" >&2
+		bad "persistent login state or getInfo handling failed"
+	}
 grep -q 'getInfo response activeUser=empty runtime-fill=applied' \
 	"$work/persistent-guard.out" ||
 	bad "getInfo diagnostics did not report the safe runtime fill"
