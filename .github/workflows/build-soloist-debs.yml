@@ -46,7 +46,7 @@ jobs:
           docker run --rm \
             -v "$PWD:/src" \
             -w /src \
-            debian:trixie bash -ceu \
+            mirror.gcr.io/library/debian:trixie bash -ceu \
             'apt-get -qq --error-on=any update &&
              apt-get -qq install -y --no-install-recommends \
                bash ca-certificates curl coreutils dpkg-dev apt-utils file \
