@@ -1,0 +1,16 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Debian i386 qemu-arm for OpenFrame Spotify Soloist
+Source: https://sources.debian.org/src/qemu/
+
+Files: usr/lib/openframe-spotify-soloist/qemu/qemu-arm
+License: GPL-2+
+ This file is the exact, unmodified /usr/bin/qemu-arm from Debian Trixie's
+ i386 qemu-user binary package. The binary package, version, source archive
+ identifier, built-using packages and archive checksum are recorded in
+ /usr/share/doc/openframe-spotify-soloist-qemu-arm/debian-package and
+ debian-package.sha256.
+ .
+ Debian's complete machine-readable copyright file is installed beside this
+ file. QEMU source packages are available from Debian's mirrors at the
+ sources.debian.org address above and remain covered by QEMU's upstream
+ licences.

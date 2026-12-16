@@ -48,11 +48,15 @@ provides a separate `openframe-linux` package while keeping the base image and
    sudo apt install openframe-spotify-soloist
    ```
 
-   `openframe-spotify-soloist-armhf-runtime` is an exact-version dependency.
-   At build time it resolves `libasound2t64:armhf`, glibc, GCC/atomic runtime
+   `openframe-spotify-soloist-armhf-runtime` and
+   `openframe-spotify-soloist-qemu-arm` are exact-version dependencies. At
+   build time the runtime resolves `libasound2t64:armhf`, glibc, GCC/atomic
    packages and their transitive dependencies with Debian Trixie apt, records
-   their versions/checksums/copyrights, then installs that ARMhf library tree in
-   an isolated sysroot. `qemu-user` is a normal i386 Debian dependency.
+   their versions/checksums/copyrights, then installs that ARMhf library tree
+   in an isolated sysroot. The QEMU package extracts only the statically linked
+   i386 `qemu-arm` binary from the pinned Debian `qemu-user` package and retains
+   its binary-package version, source identifier, checksum and copyright data.
+   The 199.5 MiB `qemu-user` package is not installed.
 3. Enter the private API key:
 
    ```sh
@@ -114,7 +118,8 @@ WebSocket volume events to that mixer, so it is not used here.
 The wrapper explicitly invokes:
 
 ```text
-qemu-arm -L /usr/lib/openframe-spotify-soloist/armhf
+/usr/lib/openframe-spotify-soloist/qemu/qemu-arm
+  -L /usr/lib/openframe-spotify-soloist/armhf
   .../lib/ld-linux-armhf.so.3
   -E LD_PRELOAD=.../shim/libpulse.so.0
   -E LD_LIBRARY_PATH=.../usr/lib/arm-linux-gnueabihf
@@ -135,17 +140,20 @@ process.
 
 The pinned shim archive is 21,808 bytes and its installed `libpulse.so.0` is
 45,044 bytes. The official ARM32 Soloist currently installs at roughly 28 MiB.
-The main unavoidable platform cost is Debian's normal `qemu-user` i386 package,
-currently about 35.5 MiB downloaded and 199.5 MiB installed because Debian
-ships all user-mode targets in that package rather than a `qemu-arm` split.
-The private ARMhf runtime carries only apt-resolved ALSA, glibc, GCC and atomic
-libraries; every exact Debian package, version and archive checksum is recorded
-in the runtime package.
+The private QEMU component takes the one 12,544,120-byte statically linked
+`qemu-arm` binary from Debian's i386
+`qemu-user 1:10.0.13+ds-0+deb13u1` package. Its package metadata enforces a
+40 MiB installed-size ceiling and records the exact source and archive
+checksum. The same `qemu-user` package would install all user-mode targets for
+199,527 KiB, so the private ARM-only split is intentionally much smaller.
+The private ARMhf runtime carries only apt-resolved ALSA, glibc, GCC and
+atomic libraries; every exact Debian package, version and archive checksum is
+recorded in the runtime package.
 
 Using the shim avoids PulseAudio's daemon, utility set, GStreamer/FFmpeg path
 and network/monitor relay altogether. That keeps the audio-side overhead to
-Soloist, QEMU and the 45 KB shim while preserving Debian-managed QEMU/runtime
-updates.
+Soloist, the private ARM-only QEMU component and the 45 KB shim while
+preserving the Debian QEMU/runtime provenance.
 
 ## Update and expiry
 
@@ -187,6 +195,7 @@ runtime change only with package updates.
   shim architectures must both be ARM hard-float.
 - Loader/libasound failure: reinstall
   `openframe-spotify-soloist-armhf-runtime` and run the package test command.
+- Missing private QEMU: reinstall `openframe-spotify-soloist-qemu-arm`.
 - ALSA open/rate failure: the selected Settings, Audio output must be usable
   through ALSA `default`; inspect `aplay -L` and test with `aplay -D default`.
 - Enable one-run shim diagnostics with a systemd drop-in:
@@ -216,7 +225,11 @@ them:
 
 ```sh
 sudo apt purge openframe-spotify-soloist
+sudo apt purge qemu-user
+sudo apt autoremove
 ```
 
-The isolated ARMhf runtime is then removed by apt's normal
-autoremove/factory-reset path.
+The first command erases the Soloist binary, staging data and key. The separate
+private QEMU and ARMhf runtime packages are then removed by `autoremove`.
+Purging the obsolete full `qemu-user` package reclaims its 199.5 MiB footprint
+on devices that installed an earlier add-on build.

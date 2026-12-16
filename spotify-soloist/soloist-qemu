@@ -4,7 +4,7 @@
 
 set -eu
 
-QEMU=${OF_SOLOIST_QEMU_BIN:-/usr/bin/qemu-arm}
+QEMU=${OF_SOLOIST_QEMU_BIN:-/usr/lib/openframe-spotify-soloist/qemu/qemu-arm}
 SYSROOT=${OF_SOLOIST_SYSROOT:-/usr/lib/openframe-spotify-soloist/armhf}
 ARCHLIB=$SYSROOT/usr/lib/arm-linux-gnueabihf
 LOADER=${OF_SOLOIST_LOADER:-$SYSROOT/lib/ld-linux-armhf.so.3}
@@ -30,7 +30,7 @@ elf_is_arm32() {
 
 [ -n "$HOST_ARCH" ] || HOST_ARCH=$(dpkg --print-architecture 2>/dev/null || uname -m)
 [ "$HOST_ARCH" = i386 ] || fail "this add-on is for the OpenFrame i386 host (host architecture: $HOST_ARCH)"
-[ -x "$QEMU" ] || fail "qemu-arm is unavailable at $QEMU; install the qemu-user Debian package"
+[ -x "$QEMU" ] || fail "qemu-arm is unavailable at $QEMU; reinstall openframe-spotify-soloist-qemu-arm"
 [ -f "$LOADER" ] && [ -r "$LOADER" ] ||
 	fail "isolated ARMhf loader is unavailable at $LOADER; reinstall openframe-spotify-soloist-armhf-runtime"
 [ -d "$ARCHLIB" ] || fail "isolated ARMhf library directory is unavailable at $ARCHLIB"

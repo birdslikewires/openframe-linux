@@ -60,17 +60,24 @@ jobs:
         run: |
           main="out/openframe-spotify-soloist_${VERSION}_i386.deb"
           runtime="out/openframe-spotify-soloist-armhf-runtime_${VERSION}_all.deb"
+          qemu="out/openframe-spotify-soloist-qemu-arm_${VERSION}_i386.deb"
           test -f "$main"
           test -f "$runtime"
+          test -f "$qemu"
           dpkg-deb --info "$main"
           dpkg-deb --contents "$main"
           dpkg-deb --info "$runtime"
           dpkg-deb --contents "$runtime"
+          dpkg-deb --info "$qemu"
+          dpkg-deb --contents "$qemu"
+          test "$(dpkg-deb -f "$qemu" Installed-Size)" -le 40960
+          ! dpkg-deb -f "$main" Depends | grep -q 'qemu-user'
           (
             cd out
             sha256sum \
               "openframe-spotify-soloist_${VERSION}_i386.deb" \
               "openframe-spotify-soloist-armhf-runtime_${VERSION}_all.deb" \
+              "openframe-spotify-soloist-qemu-arm_${VERSION}_i386.deb" \
               > SHA256SUMS
           )
           cat out/SHA256SUMS
@@ -82,6 +89,7 @@ jobs:
           path: |
             out/openframe-spotify-soloist_${{ steps.version.outputs.version }}_i386.deb
             out/openframe-spotify-soloist-armhf-runtime_${{ steps.version.outputs.version }}_all.deb
+            out/openframe-spotify-soloist-qemu-arm_${{ steps.version.outputs.version }}_i386.deb
             out/SHA256SUMS
           if-no-files-found: error
           retention-days: 7

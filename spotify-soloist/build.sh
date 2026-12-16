@@ -11,6 +11,9 @@ out=$3
 
 PKG=openframe-spotify-soloist
 RUNTIME_PKG=openframe-spotify-soloist-armhf-runtime
+QEMU_PKG=openframe-spotify-soloist-qemu-arm
+QEMU_VERSION=1:10.0.13+ds-0+deb13u1
+QEMU_SHA256=ac72cb41df4f296756b227dbf31158f4acd30993b348431f6e96fbf72630cc1c
 SHIM_VERSION=0.2.13
 SHIM_REVISION=f0924e7a8702c34e12a625908bf1dbfbc3687461
 SHIM_SHA256=c24f3851a097892fddb18171ae7c3201925e339d0827fb45589a02c33944d554
@@ -22,18 +25,22 @@ export DEBIAN_FRONTEND=noninteractive
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 runtime_source=$work/runtime
-mkdir -p "$runtime_source" "$work/debs"
+mkdir -p "$runtime_source" "$work/debs" "$work/qemu-debs"
+
+if [ -z "${OF_SOLOIST_RUNTIME_ROOT:-}" ] || [ -z "${OF_SOLOIST_QEMU_ROOT:-}" ]; then
+	apt-get -qq --error-on=any update
+	apt-get -qq install -y --no-install-recommends ca-certificates dpkg-dev \
+		apt-utils file curl coreutils gcc-arm-linux-gnueabihf \
+		libc6-dev-armhf-cross >/dev/null
+	[ -n "${OF_SOLOIST_RUNTIME_ROOT:-}" ] || dpkg --add-architecture armhf
+	[ -n "${OF_SOLOIST_QEMU_ROOT:-}" ] || dpkg --add-architecture i386
+	apt-get -qq --error-on=any update
+fi
 
 if [ -n "${OF_SOLOIST_RUNTIME_ROOT:-}" ]; then
 	cp -R "$OF_SOLOIST_RUNTIME_ROOT"/. "$runtime_source/"
 	printf 'fixture runtime\ntree: %s\n' "$OF_SOLOIST_RUNTIME_ROOT" > "$work/runtime.packages"
 else
-	apt-get -qq --error-on=any update
-	apt-get -qq install -y --no-install-recommends ca-certificates dpkg-dev \
-		apt-utils file curl coreutils gcc-arm-linux-gnueabihf \
-		libc6-dev-armhf-cross >/dev/null
-	dpkg --add-architecture armhf
-	apt-get -qq --error-on=any update
 	apt-get -y --download-only --no-install-recommends \
 		-o Dir::Cache::archives="$work/debs" \
 		-o APT::Keep-Downloaded-Packages=true \
@@ -56,6 +63,86 @@ else
 	done
 	(cd "$work/debs" && sha256sum ./*.deb) > "$work/runtime.sha256"
 fi
+
+qemu_source=$work/qemu
+if [ -n "${OF_SOLOIST_QEMU_ROOT:-}" ]; then
+	cp -R "$OF_SOLOIST_QEMU_ROOT"/. "$qemu_source/"
+	printf '%s\n' \
+		'Binary package: qemu-user fixture (i386)' \
+		'Source package: qemu fixture' \
+		'Source: local test fixture' > "$work/qemu.package"
+	: > "$work/qemu.sha256"
+else
+	apt-get -y --download-only --no-install-recommends \
+		-o Dir::Cache::archives="$work/qemu-debs" \
+		-o APT::Keep-Downloaded-Packages=true \
+		install "qemu-user:i386=$QEMU_VERSION" >/dev/null
+	qemu_deb=
+	for deb in "$work/qemu-debs"/*.deb; do
+		[ -e "$deb" ] || continue
+		[ "$(dpkg-deb -f "$deb" Package)" = qemu-user ] || continue
+		[ "$(dpkg-deb -f "$deb" Architecture)" = i386 ] || continue
+		qemu_deb=$deb
+		break
+	done
+	[ -n "$qemu_deb" ] ||
+		{ echo "apt downloaded no i386 qemu-user package" >&2; exit 1; }
+	printf '%s  %s\n' "$QEMU_SHA256" "$qemu_deb" | sha256sum -c - >/dev/null ||
+		{ echo "Debian qemu-user archive checksum changed" >&2; exit 1; }
+	mkdir -p "$qemu_source"
+	dpkg-deb -x "$qemu_deb" "$qemu_source"
+	{
+		printf 'Binary package: qemu-user %s (i386)\n' \
+			"$(dpkg-deb -f "$qemu_deb" Version)"
+		printf 'Source package: %s\n' "$(dpkg-deb -f "$qemu_deb" Source)"
+		printf 'Source: https://sources.debian.org/src/qemu/%s/\n' \
+			"$(dpkg-deb -f "$qemu_deb" Version | sed 's/:/%3A/g;s/+/%2B/g')"
+		printf 'Built-Using: %s\n' "$(dpkg-deb -f "$qemu_deb" Built-Using)"
+	} > "$work/qemu.package"
+	(cd "$work/qemu-debs" && sha256sum "${qemu_deb##*/}") > "$work/qemu.sha256"
+fi
+qemu_binary=$qemu_source/usr/bin/qemu-arm
+[ -x "$qemu_binary" ] ||
+	{ echo "Debian qemu-user archive has no /usr/bin/qemu-arm" >&2; exit 1; }
+if [ -z "${OF_SOLOIST_QEMU_ROOT:-}" ]; then
+	file "$qemu_binary" |
+		grep -Eq 'ELF 32-bit .* Intel 80386, .*statically linked' ||
+		{ echo "private qemu-arm is not a statically linked i386 ELF" >&2; exit 1; }
+fi
+
+qemu_root=$work/qemu-package
+qemu_prefix=/usr/lib/openframe-spotify-soloist/qemu
+install -d "$qemu_root/DEBIAN" "$qemu_root$qemu_prefix" \
+	"$qemu_root/usr/share/doc/$QEMU_PKG"
+install -m 0755 "$qemu_binary" "$qemu_root$qemu_prefix/qemu-arm"
+cp "$work/qemu.package" "$qemu_root/usr/share/doc/$QEMU_PKG/debian-package"
+cp "$work/qemu.sha256" \
+	"$qemu_root/usr/share/doc/$QEMU_PKG/debian-package.sha256"
+install -m 0644 "$here/qemu-copyright" \
+	"$qemu_root/usr/share/doc/$QEMU_PKG/copyright"
+if [ -f "$qemu_source/usr/share/doc/qemu-user/copyright" ]; then
+	install -m 0644 "$qemu_source/usr/share/doc/qemu-user/copyright" \
+		"$qemu_root/usr/share/doc/$QEMU_PKG/debian-copyright"
+fi
+qemu_size=$(du -sk --apparent-size "$qemu_root" | cut -f1)
+[ "$qemu_size" -le 40960 ] ||
+	{ echo "private qemu-arm package exceeds 40 MiB installed ($qemu_size KiB)" >&2; exit 1; }
+cat > "$qemu_root/DEBIAN/control" <<CONTROL
+Package: $QEMU_PKG
+Version: $version
+Architecture: i386
+Section: sound
+Priority: optional
+Maintainer: OpenFrame <andy@dvsn.net>
+Installed-Size: $qemu_size
+Breaks: qemu-user-binfmt
+Source: qemu
+Homepage: https://www.qemu.org/
+Description: Private ARM user-mode emulator for OpenFrame Spotify Soloist
+ Exact qemu-arm binary from Debian Trixie's i386 qemu-user package. Only the
+ ARM user-mode target is installed, rather than every QEMU user-mode target.
+ Package provenance, archive checksum and Debian copyright data are retained.
+CONTROL
 
 # Keep only the foreign architecture's libraries and loader. Debian package
 # metadata is retained for provenance; apt did all dependency resolution.
@@ -174,7 +261,7 @@ Section: sound
 Priority: optional
 Maintainer: OpenFrame <andy@dvsn.net>
 Installed-Size: $size
-Depends: $RUNTIME_PKG (= $version), qemu-user, curl, ca-certificates, tar, file, alsa-utils
+Depends: $RUNTIME_PKG (= $version), $QEMU_PKG (= $version), curl, ca-certificates, tar, file, alsa-utils
 Breaks: qemu-user-binfmt
 Homepage: https://github.com/foonerd/alsa_soloist_connect
 Description: Spotify Connect directly on OpenFrame ALSA audio
@@ -185,9 +272,12 @@ Description: Spotify Connect directly on OpenFrame ALSA audio
 CONTROL
 
 mkdir -p "$out"
+dpkg-deb --build --root-owner-group "$qemu_root" \
+	"$out/${QEMU_PKG}_${version}_i386.deb" >/dev/null
 dpkg-deb --build --root-owner-group "$runtime_root" \
 	"$out/${RUNTIME_PKG}_${version}_all.deb" >/dev/null
 dpkg-deb --build --root-owner-group "$pkg" \
 	"$out/${PKG}_${version}_i386.deb" >/dev/null
-ls -l "$out/${RUNTIME_PKG}_${version}_all.deb" \
+ls -l "$out/${QEMU_PKG}_${version}_i386.deb" \
+	"$out/${RUNTIME_PKG}_${version}_all.deb" \
 	"$out/${PKG}_${version}_i386.deb"

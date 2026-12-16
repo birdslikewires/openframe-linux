@@ -330,21 +330,30 @@ fixture=$work/fixture/usr/lib/arm-linux-gnueabihf
 mkdir -p "$fixture"
 armelf "$fixture/ld-linux-armhf.so.3"
 printf 'fixture ARM libasound\n' > "$fixture/libasound.so.2"
+qemu_fixture=$work/qemu-fixture/usr
+mkdir -p "$qemu_fixture/bin" "$qemu_fixture/share/doc/qemu-user"
+printf '\177ELF\002\001\001\000fixture-i386-qemu-arm\n' > "$qemu_fixture/bin/qemu-arm"
+chmod 0755 "$qemu_fixture/bin/qemu-arm"
+printf 'fixture Debian qemu copyright\n' > "$qemu_fixture/share/doc/qemu-user/copyright"
 mkdir -p "$work/out"
 OF_SOLOIST_RUNTIME_ROOT="$work/fixture" \
+	OF_SOLOIST_QEMU_ROOT="$work/qemu-fixture" \
 	OF_SOLOIST_SHIM_ARCHIVE="$shim_fixture/soloist-shim-0.2.13-armhf.tar.gz" \
 	OF_SOLOIST_SHIM_TEST_FIXTURE=1 \
 	bash "$root/spotify-soloist/build.sh" \
 		"$root/spotify-soloist" 26.12.999 "$work/out" >/dev/null
 main=$work/out/openframe-spotify-soloist_26.12.999_i386.deb
 arm=$work/out/openframe-spotify-soloist-armhf-runtime_26.12.999_all.deb
-[ -f "$main" ] && [ -f "$arm" ] || bad "build did not produce both Debian packages"
+qemu=$work/out/openframe-spotify-soloist-qemu-arm_26.12.999_i386.deb
+[ -f "$main" ] && [ -f "$arm" ] && [ -f "$qemu" ] ||
+	bad "build did not produce all three Debian packages"
 
 depends=$(dpkg-deb -f "$main" Depends)
 [[ "$depends" == *"openframe-spotify-soloist-armhf-runtime (= 26.12.999)"* ]] ||
 	bad "main package does not pin its ARM runtime"
-[[ "$depends" == *qemu-user* && "$depends" == *alsa-utils* ]] ||
-	bad "main package is missing QEMU/ALSA dependencies"
+[[ "$depends" == *"openframe-spotify-soloist-qemu-arm (= 26.12.999)"* &&
+	"$depends" != *" qemu-user"* && "$depends" == *alsa-utils* ]] ||
+	bad "main package does not pin the private QEMU/ALSA dependencies"
 [[ "$depends" == *curl* && "$depends" == *tar* ]] ||
 	bad "main package is missing downloader/archive dependencies"
 [[ "$depends" != *pulseaudio* && "$depends" != *pipewire* &&
@@ -352,6 +361,19 @@ depends=$(dpkg-deb -f "$main" Depends)
 	bad "package still pulls the obsolete daemon/LMS/relay path"
 [ "$(dpkg-deb -f "$main" Breaks)" = qemu-user-binfmt ] ||
 	bad "package does not exclude system-wide binfmt"
+[ "$(dpkg-deb -f "$qemu" Architecture)" = i386 ] &&
+	[ "$(dpkg-deb -f "$qemu" Installed-Size)" -le 40960 ] ||
+	bad "private qemu-arm package is not an i386 package below 40 MiB"
+[ -z "$(dpkg-deb -f "$qemu" Depends)" ] ||
+	bad "private static qemu-arm unexpectedly added host library dependencies"
+qemu_contents=$(dpkg-deb --contents "$qemu")
+grep -q 'usr/lib/openframe-spotify-soloist/qemu/qemu-arm' <<< "$qemu_contents" ||
+	bad "private qemu-arm binary is missing"
+! grep -qE '/usr/bin/qemu-(armeb|armel|armhf|mips|riscv)' <<< "$qemu_contents" ||
+	bad "private QEMU package contains unused emulator targets"
+grep -q 'debian-package.sha256' <<< "$qemu_contents" &&
+	grep -q 'debian-copyright' <<< "$qemu_contents" ||
+	bad "private QEMU provenance is incomplete"
 contents=$(dpkg-deb --contents "$main")
 grep -q 'openframe-spotify-soloist.service' <<< "$contents" &&
 	grep -q 'spotify-soloist-service' <<< "$contents" &&
