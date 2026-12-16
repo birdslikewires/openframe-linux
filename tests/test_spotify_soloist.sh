@@ -2,6 +2,7 @@
 # Focused tests for the standalone OpenFrame Spotify Soloist package.
 
 set -euo pipefail
+trap 'status=$?; echo "spotify-soloist: failed at line $LINENO (status $status)" >&2' ERR
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
