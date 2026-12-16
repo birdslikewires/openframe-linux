@@ -206,20 +206,22 @@ jobs:
             rm -rf out
           done
 
-          # Optional standalone add-on: two independent Debian packages. Its ARMhf
-          # ALSA runtime is resolved from Debian Trixie and the MIT libpulse-to-ALSA
-          # shim is pinned by release checksum. The proprietary Soloist executable
-          # is never downloaded here.
+          # Optional standalone add-on: three exact-version Debian packages. Its
+          # ARMhf ALSA runtime is resolved from Debian Trixie, its single private
+          # ARM QEMU target is extracted from a pinned Debian package, and the MIT
+          # libpulse-to-ALSA shim is pinned by release checksum. The proprietary
+          # Soloist executable is never downloaded here.
           spotify_version=$(bash spotify-soloist/version.sh)
           docker run --rm \
             -v "$PWD:/src" \
             -w /src \
             debian:trixie bash -ceu \
-            'apt-get -qq --error-on=any update && apt-get -qq install -y --no-install-recommends bash ca-certificates curl coreutils dpkg-dev apt-utils file gcc-arm-linux-gnueabihf; bash spotify-soloist/build.sh spotify-soloist "$1" /src/out' \
+            'apt-get -qq --error-on=any update && apt-get -qq install -y --no-install-recommends bash ca-certificates curl coreutils dpkg-dev apt-utils gcc-arm-linux-gnueabihf; bash spotify-soloist/build.sh spotify-soloist "$1" /src/out' \
             _ "$spotify_version"
           bash ci/apt-suite.sh add trixie-testing \
             "out/openframe-spotify-soloist_${spotify_version}_i386.deb" \
-            "out/openframe-spotify-soloist-armhf-runtime_${spotify_version}_all.deb"
+            "out/openframe-spotify-soloist-armhf-runtime_${spotify_version}_all.deb" \
+            "out/openframe-spotify-soloist-qemu-arm_${spotify_version}_i386.deb"
           bash spotify-soloist/version.sh --news > \
             apt-repo/news/openframe-spotify-soloist.news
           rm -rf out

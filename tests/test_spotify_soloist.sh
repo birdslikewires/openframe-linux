@@ -356,6 +356,9 @@ depends=$(dpkg-deb -f "$main" Depends)
 	bad "main package does not pin the private QEMU/ALSA dependencies"
 [[ "$depends" == *curl* && "$depends" == *tar* ]] ||
 	bad "main package is missing downloader/archive dependencies"
+! printf '%s\n' "$depends" |
+	grep -Eq '(^|,)[[:space:]]*file([[:space:](]|,|$)' ||
+	bad "main package still depends on the unused file utility"
 [[ "$depends" != *pulseaudio* && "$depends" != *pipewire* &&
 	"$depends" != *ffmpeg* && "$depends" != *ofapp-lyrion* ]] ||
 	bad "package still pulls the obsolete daemon/LMS/relay path"
@@ -388,6 +391,14 @@ grep -q 'ld-linux-armhf.so.3' < <(dpkg-deb --contents "$arm") ||
 grep -qE -- '-rw------- .* \.?/etc/openframe-spotify-soloist/api-key' <<< "$contents" ||
 	bad "API key conffile is not mode 0600"
 dpkg-deb -x "$main" "$work/extracted"
+for script in \
+	"$work/extracted/usr/lib/openframe-spotify-soloist/soloist-qemu" \
+	"$work/extracted/usr/lib/openframe-spotify-soloist/soloist-acquire" \
+	"$work/extracted/usr/lib/openframe-spotify-soloist/spotify-soloist-service" \
+	"$work/extracted/usr/local/sbin/of-spotify-soloist"; do
+	! grep -Eq '(^|[;&|()[:space:]])(/usr/bin/)?file([[:space:]]|$)' "$script" ||
+		bad "installed script invokes the unavailable file utility: $script"
+done
 ! grep -q '^ConditionPathExists=.*/bin/soloist$' \
 	"$work/extracted/usr/lib/systemd/system/openframe-spotify-soloist.service" ||
 	bad "service condition still prevents automatic binary acquisition"

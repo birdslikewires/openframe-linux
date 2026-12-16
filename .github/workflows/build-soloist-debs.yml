@@ -49,7 +49,7 @@ jobs:
             mirror.gcr.io/library/debian:trixie bash -ceu \
             'apt-get -qq --error-on=any update &&
              apt-get -qq install -y --no-install-recommends \
-               bash ca-certificates curl coreutils dpkg-dev apt-utils file \
+               bash ca-certificates curl coreutils dpkg-dev apt-utils \
                gcc-arm-linux-gnueabihf;
              bash spotify-soloist/build.sh spotify-soloist "$1" /src/out' \
             _ "$VERSION"
@@ -71,7 +71,11 @@ jobs:
           dpkg-deb --info "$qemu"
           dpkg-deb --contents "$qemu"
           test "$(dpkg-deb -f "$qemu" Installed-Size)" -le 40960
-          ! dpkg-deb -f "$main" Depends | grep -q 'qemu-user'
+          depends=$(dpkg-deb -f "$main" Depends)
+          printf 'Main package Depends: %s\n' "$depends"
+          ! printf '%s\n' "$depends" | grep -q 'qemu-user'
+          ! printf '%s\n' "$depends" |
+            grep -Eq '(^|,)[[:space:]]*file([[:space:](]|,|$)'
           (
             cd out
             sha256sum \
