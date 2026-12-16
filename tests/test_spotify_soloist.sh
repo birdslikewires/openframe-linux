@@ -788,7 +788,10 @@ OF_SOLOIST_WRAPPER="$work/expiry-soloist" \
 	OF_SOLOIST_STATE_DIR="$expiry" \
 	OF_EXPIRY_COUNT="$work/expiry.count" \
 	OF_EXPIRY_ACQUIRE_LOG="$work/expiry-acquire.log" \
-	"$root/spotify-soloist/spotify-soloist-service" >"$work/expiry.out" 2>&1
+	"$root/spotify-soloist/spotify-soloist-service" >"$work/expiry.out" 2>&1 || {
+		cat "$work/expiry.out" >&2
+		bad "expiry fixture failed"
+	}
 [ "$(grep -cx run "$work/expiry.count")" -eq 2 ] ||
 	bad "expired Soloist was not restarted exactly once"
 [ "$(cat "$work/expiry-acquire.log")" = $'ensure\ninstall' ] ||
