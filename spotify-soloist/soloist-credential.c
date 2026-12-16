@@ -243,6 +243,16 @@ valid_runtime_user(const char *user, size_t length)
 	return 1;
 }
 
+static void
+close_without_hook(int fd)
+{
+	typedef int (*close_fn)(int);
+	close_fn real_close = (close_fn)dlsym(RTLD_NEXT, "close");
+
+	if (real_close)
+		real_close(fd);
+}
+
 static int
 read_runtime_user(char *user, size_t size)
 {
@@ -260,7 +270,7 @@ read_runtime_user(char *user, size_t size)
 		return 0;
 	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
 	    st.st_size < 1 || st.st_size > MAX_USER) {
-		close(fd);
+		close_without_hook(fd);
 		return 0;
 	}
 	while (used < (size_t)st.st_size && used < sizeof(buffer) - 1) {
@@ -270,12 +280,12 @@ read_runtime_user(char *user, size_t size)
 		if (n < 0) {
 			if (errno == EINTR)
 				continue;
-			close(fd);
+			close_without_hook(fd);
 			return 0;
 		}
 		used += (size_t)n;
 	}
-	close(fd);
+	close_without_hook(fd);
 	while (used > 0 && (buffer[used - 1] == '\n' ||
 	    buffer[used - 1] == '\r'))
 		used--;

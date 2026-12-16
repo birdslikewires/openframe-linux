@@ -213,6 +213,7 @@ install -d "$pkg/DEBIAN" "$pkg/usr/lib/$PKG" \
 	"$pkg/etc/openframe-spotify-soloist" "$pkg/usr/share/doc/$PKG"
 install -m 0755 "$here/soloist-qemu" "$pkg/usr/lib/$PKG/soloist-qemu"
 install -m 0755 "$here/soloist-acquire" "$pkg/usr/lib/$PKG/soloist-acquire"
+install -m 0755 "$here/soloist-preferences" "$pkg/usr/lib/$PKG/soloist-preferences"
 install -m 0755 "$here/spotify-soloist-service" "$pkg/usr/lib/$PKG/spotify-soloist-service"
 arm-linux-gnueabihf-gcc -Os -s -shared -fPIC -Wall -Wextra -Werror \
 	-o "$work/libsoloist-credential.so.0" "$here/soloist-credential.c" -ldl
@@ -220,7 +221,7 @@ install -m 0644 "$here/openframe-spotify-soloist.service" \
 	"$pkg/usr/lib/systemd/system/openframe-spotify-soloist.service"
 install -m 0755 "$here/of-spotify-soloist" "$pkg/usr/local/sbin/of-spotify-soloist"
 install -m 0600 /dev/null "$pkg/etc/openframe-spotify-soloist/api-key"
-printf '%s\n' 'OF_SOLOIST_VERBOSE=0' \
+printf '%s\n' 'OF_SOLOIST_VERBOSE=0' 'OF_SOLOIST_QUALITY=low' \
 	> "$pkg/etc/openframe-spotify-soloist/service.env"
 chmod 0600 "$pkg/etc/openframe-spotify-soloist/service.env"
 install -m 0644 "$here/README.md" "$pkg/usr/share/doc/$PKG/README.md"

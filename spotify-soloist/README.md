@@ -195,11 +195,36 @@ Only after the candidate is ready does it atomically replace the binary,
 keep one `.bak`, and restart the service if it was active.
 
 `sudo of-spotify-soloist status` reports key presence, Soloist's own version
-output, verbose setting and systemd state without printing the key.
-`sudo of-spotify-soloist
-test` checks QEMU, loader, ARM architecture and shim loading startup. A trusted
+output, quality cap, verbose setting and systemd state without printing the key.
+`sudo of-spotify-soloist test` checks QEMU, loader, ARM architecture and shim
+loading startup. A trusted
 official local archive can be checked and installed with
 `sudo of-spotify-soloist install-binary /path/to/archive`.
+
+## Startup audio quality
+
+The official Soloist binary has no bitrate, quality or lossless CLI option and
+no equivalent control/WebSocket command. It does contain the desktop engine's
+quality preference keys and reads its `settings/prefs` store at startup. The
+package therefore applies a persistent device-side cap there before every
+launch:
+
+```sh
+sudo of-spotify-soloist set-quality low
+```
+
+`low` (the default) is the least CPU/network-intensive tier, `normal`, `high`
+and `very-high` are the progressively higher engine enumerations. The package
+also writes the corresponding sync preference and permits Spotify's automatic
+downshift. This selects a tier, not an absolute codec or guaranteed bitrate:
+availability, region and subscription policy still control whether Spotify
+serves a Vorbis, AAC or lossless file. For a Joggler/OpenFrame 1, keep `low`
+unless testing shows enough CPU and network headroom for a higher tier.
+
+These are Soloist's internal startup prefs rather than a documented public API.
+The helper preserves unrelated global and per-user prefs and rewrites only its
+five managed keys atomically. Avoid editing Connect protobuf/capability traffic;
+that risks an invalid session and is not how the package forces its policy.
 
 ## Verbose logging
 
@@ -218,8 +243,8 @@ Disable it after diagnosis:
 sudo of-spotify-soloist set-verbose off
 ```
 
-The command writes only
-`OF_SOLOIST_VERBOSE=0` or `1` to the root-owned mode-0600
+The operator commands write `OF_SOLOIST_VERBOSE=0` or `1` and
+`OF_SOLOIST_QUALITY=low|normal|high|very-high` to the root-owned mode-0600
 `/etc/openframe-spotify-soloist/service.env`, and the unit reads it through
 systemd `EnvironmentFile`. The file contains no credential. A temporary drop-in
 can also set `Environment=OF_SOLOIST_VERBOSE=1`, but the operator command keeps

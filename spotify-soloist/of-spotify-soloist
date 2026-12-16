@@ -13,7 +13,7 @@ ACQUIRE=/usr/lib/openframe-spotify-soloist/soloist-acquire
 CONFIG=/etc/openframe-spotify-soloist/service.env
 
 usage() {
-	echo "Usage: of-spotify-soloist set-api-key | key-info | clear-api-key | set-verbose on|off | update | install-binary ARCHIVE | status | test | restart" >&2
+	echo "Usage: of-spotify-soloist set-api-key | key-info | clear-api-key | set-verbose on|off | set-quality low|normal|high|very-high | update | install-binary ARCHIVE | status | test | restart" >&2
 	exit 2
 }
 
@@ -70,6 +70,29 @@ install_validated_update() {
 	rm -f "$ROOT/expiry-refresh.sha256"
 	[ "$was_active" -eq 0 ] || systemctl start "$UNIT"
 	echo "Soloist update installed from the validated official ARM32 archive."
+}
+
+config_value() {
+	key=$1
+	default=$2
+	value=
+	[ -r "$CONFIG" ] &&
+		value=$(sed -n "s/^$key=//p" "$CONFIG" | tail -1)
+	[ -n "$value" ] || value=$default
+	printf '%s\n' "$value"
+}
+
+write_config() {
+	verbose=$1
+	quality=$2
+	tmp=$(mktemp "${CONFIG}.new.XXXXXX")
+	trap 'rm -f "$tmp"' EXIT HUP INT TERM
+	printf 'OF_SOLOIST_VERBOSE=%s\nOF_SOLOIST_QUALITY=%s\n' \
+		"$verbose" "$quality" > "$tmp"
+	chown root:root "$tmp"
+	chmod 0600 "$tmp"
+	mv -f "$tmp" "$CONFIG"
+	trap - EXIT HUP INT TERM
 }
 
 case "${1:-}" in
@@ -150,15 +173,23 @@ EOF
 			off) verbose=0 ;;
 			*) usage ;;
 		esac
-		tmp=$(mktemp "${CONFIG}.new.XXXXXX")
-		trap 'rm -f "$tmp"' EXIT HUP INT TERM
-		printf 'OF_SOLOIST_VERBOSE=%s\n' "$verbose" > "$tmp"
-		chown root:root "$tmp"
-		chmod 0600 "$tmp"
-		mv -f "$tmp" "$CONFIG"
-		trap - EXIT HUP INT TERM
+		quality=$(config_value OF_SOLOIST_QUALITY low)
+		write_config "$verbose" "$quality"
 		restart_now
 		echo "Soloist verbose logging is $2."
+		;;
+	set-quality)
+		root_only
+		[ "$#" -eq 2 ] || usage
+		case "$2" in
+			low|normal|high|very-high) quality=$2 ;;
+			*) usage ;;
+		esac
+		verbose=$(config_value OF_SOLOIST_VERBOSE 0)
+		case "$verbose" in 0|1) ;; *) verbose=0 ;; esac
+		write_config "$verbose" "$quality"
+		restart_now
+		echo "Soloist startup audio quality cap is $quality."
 		;;
 	update|download)
 		root_only
@@ -174,10 +205,10 @@ EOF
 		[ "$#" -eq 1 ] || usage
 		[ -s "$API" ] && echo "API key: configured" || echo "API key: missing"
 		verbose=off
-		[ -r "$CONFIG" ] &&
-			[ "$(sed -n 's/^OF_SOLOIST_VERBOSE=//p' "$CONFIG")" = 1 ] &&
+		[ "$(config_value OF_SOLOIST_VERBOSE 0)" = 1 ] &&
 			verbose=on
 		echo "Soloist verbose logging: $verbose"
+		echo "Soloist startup audio quality cap: $(config_value OF_SOLOIST_QUALITY low)"
 		if [ -f "$BIN" ]; then
 			echo "Soloist binary: $BIN"
 			if version_output=$("$WRAPPER" --version 2>&1); then

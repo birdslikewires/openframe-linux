@@ -7,6 +7,7 @@ set -u
 
 SOLOIST=${OF_SOLOIST_WRAPPER:-/usr/lib/openframe-spotify-soloist/soloist-qemu}
 ACQUIRE=${OF_SOLOIST_ACQUIRE:-/usr/lib/openframe-spotify-soloist/soloist-acquire}
+PREFERENCES=${OF_SOLOIST_PREFERENCES:-/usr/lib/openframe-spotify-soloist/soloist-preferences}
 STATE=${OF_SOLOIST_STATE_DIR:-/var/lib/openframe-spotify-soloist}
 RUNTIME=${OF_SOLOIST_RUNTIME_DIR:-${RUNTIME_DIRECTORY:-/run/openframe-spotify-soloist}}
 LOGIN_STATE=${OF_SOLOIST_LOGIN_STATE:-$RUNTIME/login-state}
@@ -61,6 +62,7 @@ if ! OF_SOLOIST_ROOT="$STATE" "$ACQUIRE" ensure; then
 	echo "openframe-spotify-soloist: check network access to soloist-builds.spotifycdn.com and run 'sudo of-spotify-soloist update'" >&2
 	exit 75
 fi
+"$PREFERENCES" "$STATE/data"
 
 track_output() {
 	local line user tmp

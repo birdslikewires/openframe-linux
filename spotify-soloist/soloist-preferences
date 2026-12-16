@@ -1,0 +1,73 @@
+#!/bin/bash
+# Apply the supported desktop-engine preference store for Soloist's startup
+# bitrate selection. Soloist has no public bitrate CLI or control command.
+
+set -eu
+
+DATA_DIR=${1:-}
+QUALITY=${2:-${OF_SOLOIST_QUALITY:-low}}
+
+case "$QUALITY" in
+	low) level=1 ;;
+	normal) level=2 ;;
+	high) level=3 ;;
+	very-high) level=4 ;;
+	*)
+		echo "openframe-spotify-soloist: OF_SOLOIST_QUALITY must be low, normal, high or very-high" >&2
+		exit 78
+		;;
+esac
+
+[ -n "$DATA_DIR" ] ||
+	{ echo "openframe-spotify-soloist: Soloist data directory is missing" >&2; exit 78; }
+
+is_managed() {
+	case "$1" in
+		audio.play_bitrate_enumeration=*|\
+		audio.play_bitrate_non_metered_enumeration=*|\
+		audio.play_bitrate_non_metered_migrated=*|\
+		audio.sync_bitrate_enumeration=*|\
+		audio.allow_downgrade=*) return 0 ;;
+	esac
+	return 1
+}
+
+merge_one() {
+	dest=$1
+	dir=${dest%/*}
+	tmp=$dest.tmp.$$
+	line=
+
+	mkdir -p "$dir"
+	umask 077
+	{
+		if [ -f "$dest" ]; then
+			while IFS= read -r line || [ -n "$line" ]; do
+				is_managed "$line" || printf '%s\n' "$line"
+			done < "$dest"
+		fi
+		printf '%s\n' \
+			"audio.play_bitrate_enumeration=$level" \
+			"audio.play_bitrate_non_metered_enumeration=$level" \
+			'audio.play_bitrate_non_metered_migrated=true' \
+			"audio.sync_bitrate_enumeration=$level" \
+			'audio.allow_downgrade=true'
+	} > "$tmp" || {
+		rm -f "$tmp"
+		return 1
+	}
+	chmod 0600 "$tmp"
+	mv -f "$tmp" "$dest"
+}
+
+merge_one "$DATA_DIR/settings/prefs"
+if [ -d "$DATA_DIR/settings/Users" ]; then
+	for user_dir in "$DATA_DIR/settings/Users"/*; do
+		[ -d "$user_dir" ] || continue
+		[ -e "$user_dir/prefs" ] || continue
+		merge_one "$user_dir/prefs"
+	done
+fi
+
+printf 'openframe-spotify-soloist: startup audio quality cap %s (engine level %s)\n' \
+	"$QUALITY" "$level" >&2

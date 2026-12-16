@@ -11,6 +11,7 @@ bad() { echo "spotify-soloist: $*" >&2; exit 1; }
 for script in \
 	"$root/spotify-soloist/soloist-qemu" \
 	"$root/spotify-soloist/soloist-acquire" \
+	"$root/spotify-soloist/soloist-preferences" \
 	"$root/spotify-soloist/spotify-soloist-service" \
 	"$root/spotify-soloist/of-spotify-soloist" \
 	"$root/spotify-soloist/build.sh" \
@@ -53,10 +54,36 @@ exit 0
 SYSTEMCTL
 chmod 0755 "$work/operator-bin/"*
 PATH="$work/operator-bin:$PATH" "$operator_control" set-verbose on
-[ "$(cat "$work/service.env")" = 'OF_SOLOIST_VERBOSE=1' ] ||
+[ "$(cat "$work/service.env")" = $'OF_SOLOIST_VERBOSE=1\nOF_SOLOIST_QUALITY=low' ] ||
 	bad "set-verbose did not persist the supported verbose setting"
 [ "$(stat -c %a "$work/service.env")" = 600 ] ||
 	bad "set-verbose did not protect its environment file"
+PATH="$work/operator-bin:$PATH" "$operator_control" set-quality normal
+[ "$(cat "$work/service.env")" = $'OF_SOLOIST_VERBOSE=1\nOF_SOLOIST_QUALITY=normal' ] ||
+	bad "set-quality did not preserve verbose configuration"
+
+preferences=$work/preferences-data
+mkdir -p "$preferences/settings/Users/user-name"
+printf 'unrelated=value\naudio.play_bitrate_enumeration=9\n' \
+	> "$preferences/settings/prefs"
+printf 'audio.allow_downgrade=false\nuser=value\n' \
+	> "$preferences/settings/Users/user-name/prefs"
+"$root/spotify-soloist/soloist-preferences" "$preferences" low
+grep -qx 'unrelated=value' "$preferences/settings/prefs" &&
+	grep -qx 'audio.play_bitrate_enumeration=1' "$preferences/settings/prefs" &&
+	grep -qx 'audio.play_bitrate_non_metered_enumeration=1' \
+		"$preferences/settings/prefs" &&
+	grep -qx 'audio.allow_downgrade=true' "$preferences/settings/prefs" &&
+	grep -qx 'user=value' "$preferences/settings/Users/user-name/prefs" &&
+	grep -qx 'audio.sync_bitrate_enumeration=1' \
+		"$preferences/settings/Users/user-name/prefs" ||
+	bad "startup preferences did not safely cap Soloist bitrate"
+[ "$(stat -c %a "$preferences/settings/prefs")" = 600 ] ||
+	bad "startup preferences were not protected"
+if "$root/spotify-soloist/soloist-preferences" "$preferences" extreme; then
+	bad "startup preferences accepted an unknown quality"
+fi
+export OF_SOLOIST_PREFERENCES="$root/spotify-soloist/soloist-preferences"
 
 # ARM32 wrapper: exact guest loader, pinned shim preload, ALSA default and argv.
 runtime=$work/armhf
@@ -722,6 +749,10 @@ grep -qx -- '--verbose' "$work/start.args" ||
 ! grep -q 'private-test-key' "$work/service.log" || bad "API key appeared in service logs"
 ! grep -q 'soloist-api-key-value' "$work/start.args" ||
 	bad "credential contents appeared in service arguments"
+grep -qx 'audio.play_bitrate_non_metered_enumeration=1' \
+	"$state/data/settings/prefs" &&
+	grep -qx 'audio.allow_downgrade=true' "$state/data/settings/prefs" ||
+	bad "service did not apply the Joggler startup bitrate cap"
 
 # Expiry: refresh once, restart once, and do not hit the updater again for the
 # same expired binary hash.
@@ -874,8 +905,10 @@ grep -q '^EnvironmentFile=-/etc/openframe-spotify-soloist/service.env$' \
 [ ! -s "$work/extracted/etc/openframe-spotify-soloist/api-key" ] ||
 	bad "package contains an API key"
 [ "$(cat "$work/extracted/etc/openframe-spotify-soloist/service.env")" = \
-	'OF_SOLOIST_VERBOSE=0' ] ||
-	bad "package did not default verbose logging to off"
+	$'OF_SOLOIST_VERBOSE=0\nOF_SOLOIST_QUALITY=low' ] ||
+	bad "package did not default verbose off and Joggler quality low"
+[ -x "$work/extracted/usr/lib/openframe-spotify-soloist/soloist-preferences" ] ||
+	bad "package omitted the Soloist startup preference helper"
 credential_shim=$work/extracted/usr/lib/openframe-spotify-soloist/shim/libsoloist-credential.so.0
 [ "$(od -An -tx1 -j18 -N2 "$credential_shim" | tr -d '[:space:]')" = 2800 ] &&
 	[ $(( $(od -An -tu4 -j36 -N4 "$credential_shim" | tr -d '[:space:]') & 1024 )) -ne 0 ] ||
