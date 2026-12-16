@@ -118,6 +118,14 @@ clear_state(struct request_state *state)
 	memset(state, 0, sizeof(*state));
 }
 
+static void
+bypass_request(struct request_state *state)
+{
+	memset(state->request, 0, state->request_used);
+	state->request_used = 0;
+	state->bypass = 1;
+}
+
 static int
 hex_value(char c)
 {
@@ -244,12 +252,12 @@ request_complete(struct request_state *state)
 		return 0;
 	if (memcmp(state->request, "GET ", 4) != 0 &&
 	    memcmp(state->request, "POST ", 5) != 0) {
-		state->bypass = 1;
+		bypass_request(state);
 		return 0;
 	}
 	if (!headers_end) {
 		if (state->request_used >= 16384)
-			state->bypass = 1;
+			bypass_request(state);
 		return 0;
 	}
 	content_length = parse_size(state->request, headers_end);
@@ -257,7 +265,7 @@ request_complete(struct request_state *state)
 		if (memcmp(state->request, "GET ", 4) == 0)
 			content_length = 0;
 		else {
-			state->bypass = 1;
+			bypass_request(state);
 			return 0;
 		}
 	}
@@ -383,7 +391,7 @@ guard_receive(int fd, void *buffer, size_t length, int flags,
 	state = state_for(fd);
 	if (state && !state->suppressed && !state->bypass) {
 		if ((size_t)received > MAX_REQUEST - state->request_used) {
-			state->bypass = 1;
+			bypass_request(state);
 		} else {
 			memcpy(state->request + state->request_used, buffer,
 				(size_t)received);
@@ -391,8 +399,8 @@ guard_receive(int fd, void *buffer, size_t length, int flags,
 			if (request_complete(state)) {
 				int suppressed = guard_request(state);
 
+				memset(state->request, 0, state->request_used);
 				state->request_used = 0;
-				state->request[0] = '\0';
 				if (suppressed) {
 					unlock_hooks();
 					return 0;
