@@ -143,9 +143,10 @@ The pinned shim archive is 21,808 bytes and its installed `libpulse.so.0` is
 The private QEMU component takes the one 12,544,120-byte statically linked
 `qemu-arm` binary from Debian's i386
 `qemu-user 1:10.0.13+ds-0+deb13u1` package. Its package metadata enforces a
-40 MiB installed-size ceiling and records the exact source and archive
-checksum. The same `qemu-user` package would install all user-mode targets for
-199,527 KiB, so the private ARM-only split is intentionally much smaller.
+40 MiB installed-size ceiling; the verified private package is 12,282 KiB
+(12.0 MiB). It records the exact source and archive checksum. The same
+`qemu-user` package would install all user-mode targets for 199,527 KiB, so
+the private ARM-only split saves 187,245 KiB (182.9 MiB).
 The private ARMhf runtime carries only apt-resolved ALSA, glibc, GCC and
 atomic libraries; every exact Debian package, version and archive checksum is
 recorded in the runtime package.
