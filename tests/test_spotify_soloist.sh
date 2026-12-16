@@ -215,6 +215,158 @@ fi
 grep -q 'NUL byte' "$work/nul-credential.out" ||
 	bad "embedded NUL failure was not explicit"
 
+# Exercise the ZeroConf guard through real socket I/O under the ARM preload.
+# The duplicate is consumed at the guest libc boundary and answered with the
+# protocol's normal status 101 response; a different user and malformed input
+# continue to the server.
+cat > "$work/zeroconf-guard.c" <<'ZEROCONF'
+#define _GNU_SOURCE
+
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+static int
+check(int condition, const char *message)
+{
+	if (!condition) {
+		fprintf(stderr, "zeroconf test: %s\n", message);
+		return 1;
+	}
+	return 0;
+}
+
+static int
+send_all(int fd, const char *value, size_t length)
+{
+	size_t sent = 0;
+
+	while (sent < length) {
+		ssize_t n = send(fd, value + sent, length - sent, 0);
+		if (n <= 0)
+			return -1;
+		sent += (size_t)n;
+	}
+	return 0;
+}
+
+static int
+make_request(char *request, size_t size, const char *user)
+{
+	const char body_prefix[] =
+		"action=addUser&blob=secret-blob&clientKey=client-secret&tokenType=accesstoken&userName=";
+	size_t body_length = strlen(body_prefix) + strlen(user);
+
+	return snprintf(request, size,
+		"POST /zc HTTP/1.1\r\n"
+		"Host: localhost\r\n"
+		"Content-Type: application/x-www-form-urlencoded\r\n"
+		"Content-Length: %zu\r\n"
+		"Connection: close\r\n\r\n%s%s",
+		body_length, body_prefix, user);
+}
+
+int
+main(void)
+{
+	static const char ok[] =
+		"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+		"Content-Length: 82\r\nConnection: close\r\n\r\n"
+		"{\"status\":101,\"statusString\":\"OK\",\"spotifyError\":0,"
+		"\"responseSource\":\"Soloist\"}";
+	int pair[2];
+	char request[2048];
+	char received[4096];
+	ssize_t n;
+	int length;
+	int failed = 0;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0)
+		return 2;
+
+	length = make_request(request, sizeof(request), "dv%70aassen");
+	failed |= check(send_all(pair[0], request, (size_t)length) == 0,
+		"first request send failed");
+	n = recv(pair[1], received, sizeof(received), 0);
+	failed |= check(n == length, "first addUser did not pass through");
+	failed |= check(send_all(pair[1], ok, sizeof(ok) - 1) == 0,
+		"success response send failed");
+	n = recv(pair[0], received, sizeof(received), 0);
+	failed |= check(n > 0, "success response was not received");
+
+	length = make_request(request, sizeof(request), "dvpaassen");
+	failed |= check(send_all(pair[0], request, (size_t)length) == 0,
+		"duplicate request send failed");
+	n = recv(pair[1], received, sizeof(received), 0);
+	failed |= check(n == 0, "same-user addUser reached the server");
+	n = recv(pair[0], received, sizeof(received), 0);
+	failed |= check(n > 0 &&
+		memmem(received, (size_t)n, "\"status\":101", 12) &&
+		!memmem(received, (size_t)n, "secret-blob", 11),
+		"duplicate did not receive a credential-free status 101");
+
+	close(pair[0]);
+	close(pair[1]);
+	failed |= check(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0,
+		"partial duplicate socket setup failed");
+	failed |= check(send_all(pair[0], request, 31) == 0,
+		"partial duplicate prefix send failed");
+	n = recv(pair[1], received, sizeof(received), 0);
+	failed |= check(n > 0, "partial request prefix did not pass through");
+	failed |= check(send_all(pair[0], request + 31, (size_t)length - 31) == 0,
+		"partial duplicate suffix send failed");
+	n = recv(pair[1], received, sizeof(received), 0);
+	failed |= check(n == 0, "completed duplicate partial request reached server");
+	n = recv(pair[0], received, sizeof(received), 0);
+	failed |= check(n > 0 &&
+		memmem(received, (size_t)n, "\"status\":101", 12),
+		"partial duplicate did not receive status 101");
+
+	close(pair[0]);
+	close(pair[1]);
+	failed |= check(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0,
+		"different-user socket setup failed");
+	length = make_request(request, sizeof(request), "other-user");
+	failed |= check(send_all(pair[0], request, (size_t)length) == 0,
+		"different-user request send failed");
+	n = recv(pair[1], received, sizeof(received), 0);
+	failed |= check(n == length, "different user was incorrectly suppressed");
+
+	failed |= check(send_all(pair[0],
+		"POST /zc HTTP/1.1\r\nContent-Length: 15\r\n\r\nuserName=broken",
+		sizeof("POST /zc HTTP/1.1\r\nContent-Length: 15\r\n\r\nuserName=broken") - 1)
+		== 0, "malformed request send failed");
+	n = recv(pair[1], received, sizeof(received), 0);
+	failed |= check(n > 0, "malformed request did not pass through");
+
+	failed |= check(send_all(pair[0],
+		"POST /zc HTTP/1.1\r\nContent-Length: 17\r\n\r\naction=resetUsers",
+		sizeof("POST /zc HTTP/1.1\r\nContent-Length: 17\r\n\r\naction=resetUsers") - 1)
+		== 0, "reset request send failed");
+	n = recv(pair[1], received, sizeof(received), 0);
+	failed |= check(n > 0, "resetUsers did not pass through");
+
+	length = make_request(request, sizeof(request), "other-user");
+	failed |= check(send_all(pair[0], request, (size_t)length) == 0,
+		"post-reset request send failed");
+	n = recv(pair[1], received, sizeof(received), 0);
+	failed |= check(n == length, "resetUsers did not clear same-user guard");
+
+	close(pair[0]);
+	close(pair[1]);
+	return failed ? 1 : 0;
+}
+ZEROCONF
+arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror \
+	-o "$work/zeroconf-guard" "$work/zeroconf-guard.c"
+qemu-arm -L /usr/arm-linux-gnueabihf \
+	-E "LD_PRELOAD=$work/credential-real.so" \
+	-E "OF_SOLOIST_CREDENTIAL=$work/guest-credential" \
+	"$work/zeroconf-guard" ||
+	bad "ZeroConf duplicate addUser guard failed"
+
 # Acquisition: no network, mocked curl/tar/version boundaries, with a real tar
 # integrity/extraction path. Failed candidates never move the current binary.
 acq=$work/acquire

@@ -234,6 +234,21 @@ short interval, keep the file mode 0600, and do not post it publicly:
 sudo sh -c 'umask 077; journalctl -u openframe-spotify-soloist.service --since "-10 min" > /root/soloist-debug.log'
 ```
 
+## Duplicate ZeroConf login guard
+
+The guest preload observes complete Spotify ZeroConf HTTP requests. If a
+second `addUser` has the same URL-decoded `userName` while the first login is
+pending or has received a status-101 response, it returns the protocol's normal
+success JSON to the client without delivering a second takeover request to
+Soloist. A different username, `resetUsers`, an incomplete request, or any
+request missing required addUser fields passes through unchanged.
+
+Only the username is retained in guest memory. Credential blobs, client keys,
+tokens and login IDs are never logged or persisted by the guard. A failed
+ZeroConf response clears the pending state; successful same-user suppression
+lasts for the life of the Soloist process and is reset by `resetUsers` or a
+different username.
+
 If a running build exits with status 10 (expired), the service performs one
 automatic refresh. It records that exact binary hash before the attempt; if
 the CDN still serves the same expired build, later service starts do not
