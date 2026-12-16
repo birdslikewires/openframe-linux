@@ -2,7 +2,6 @@
 # Focused tests for the standalone OpenFrame Spotify Soloist package.
 
 set -euo pipefail
-trap 'status=$?; echo "spotify-soloist: failed at line $LINENO (status $status)" >&2' ERR
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
@@ -786,6 +785,8 @@ chmod 0755 "$work/expiry-soloist" "$work/expiry-acquire"
 OF_SOLOIST_WRAPPER="$work/expiry-soloist" \
 	OF_SOLOIST_ACQUIRE="$work/expiry-acquire" \
 	OF_SOLOIST_STATE_DIR="$expiry" \
+OF_SOLOIST_RUNTIME_DIR="$work/expiry-runtime" \
+OF_SOLOIST_LOGIN_STATE="$work/expiry-runtime/login-state" \
 	OF_EXPIRY_COUNT="$work/expiry.count" \
 	OF_EXPIRY_ACQUIRE_LOG="$work/expiry-acquire.log" \
 	"$root/spotify-soloist/spotify-soloist-service" >"$work/expiry.out" 2>&1 || {
@@ -804,6 +805,8 @@ sha256sum "$expiry/bin/soloist" | awk '{print $1}' > "$expiry/expiry-refresh.sha
 OF_SOLOIST_WRAPPER="$work/expiry-soloist" \
 	OF_SOLOIST_ACQUIRE="$work/expiry-acquire" \
 	OF_SOLOIST_STATE_DIR="$expiry" \
+OF_SOLOIST_RUNTIME_DIR="$work/expiry-loop-runtime" \
+OF_SOLOIST_LOGIN_STATE="$work/expiry-loop-runtime/login-state" \
 	OF_EXPIRY_ALWAYS_10=1 \
 	OF_EXPIRY_COUNT="$work/expiry.count" \
 	OF_EXPIRY_ACQUIRE_LOG="$work/expiry-acquire.log" \
