@@ -292,7 +292,7 @@ gcc -O2 -Wall -Wextra -Werror -I"$root/spotify-soloist" \
 	-o "$work/soloist-audio-host" "$root/spotify-soloist/soloist-audio-host.c"
 cat > "$work/aplay-mock" <<'APLAY'
 #!/bin/sh
-cat > "$OF_TEST_AUDIO_OUT"
+exec cat > "$OF_TEST_AUDIO_OUT"
 APLAY
 chmod 0755 "$work/aplay-mock"
 : > "$work/audio.raw"
@@ -312,7 +312,7 @@ qemu-arm -L /usr/arm-linux-gnueabihf \
 kill "$audio_host"
 wait "$audio_host" || true
 [ "$(stat -c %s "$work/audio.raw")" -eq 128 ] ||
-	bad "host audio bridge changed or dropped ARM guest PCM frames"
+	{ cat "$work/audio-host.out" >&2; bad "host audio bridge changed or dropped ARM guest PCM frames"; }
 grep -q 'format=FLOAT_LE rate=44100 channels=2' "$work/audio-host.out" ||
 	bad "host audio bridge did not receive PCM format metadata"
 
