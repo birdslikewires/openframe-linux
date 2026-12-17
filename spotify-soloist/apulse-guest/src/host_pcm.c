@@ -425,10 +425,9 @@ int snd_pcm_hw_params_set_period_size(snd_pcm_t *pcm,
 }
 
 int snd_pcm_hw_params_set_buffer_size(snd_pcm_t *pcm,
-	snd_pcm_hw_params_t *params, snd_pcm_uframes_t value, int dir)
+	snd_pcm_hw_params_t *params, snd_pcm_uframes_t value)
 {
 	(void)pcm;
-	(void)dir;
 	params->buffer = value;
 	return 0;
 }

@@ -83,7 +83,7 @@ int snd_pcm_hw_params_test_buffer_size(snd_pcm_t *pcm,
 int snd_pcm_hw_params_set_period_size(snd_pcm_t *pcm,
 	snd_pcm_hw_params_t *params, snd_pcm_uframes_t value, int dir);
 int snd_pcm_hw_params_set_buffer_size(snd_pcm_t *pcm,
-	snd_pcm_hw_params_t *params, snd_pcm_uframes_t value, int dir);
+	snd_pcm_hw_params_t *params, snd_pcm_uframes_t value);
 int snd_pcm_hw_params(snd_pcm_t *pcm, snd_pcm_hw_params_t *params);
 int snd_pcm_hw_params_get_period_size(const snd_pcm_hw_params_t *params,
 	snd_pcm_uframes_t *value, int *dir);

@@ -25,7 +25,8 @@ shim_wakeup(pa_mainloop *m)
     char x = 1;
 
     if (m && m->wakeup[1] >= 0)
-        (void)write(m->wakeup[1], &x, 1);
+        if (write(m->wakeup[1], &x, 1) < 0)
+            ;
 }
 
 static pa_io_event *

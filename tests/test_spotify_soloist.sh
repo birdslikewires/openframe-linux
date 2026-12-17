@@ -271,7 +271,7 @@ main(void)
 	    snd_pcm_hw_params_set_rate(pcm, hw, 44100, 0) < 0 ||
 	    snd_pcm_hw_params_set_channels(pcm, hw, 2) < 0 ||
 	    snd_pcm_hw_params_set_period_size_near(pcm, hw, &period, NULL) < 0 ||
-	    snd_pcm_hw_params_set_buffer_size(pcm, hw, 128, 0) < 0 ||
+	    snd_pcm_hw_params_set_buffer_size(pcm, hw, 128) < 0 ||
 	    snd_pcm_hw_params(pcm, hw) < 0 ||
 	    snd_pcm_prepare(pcm) < 0 ||
 	    snd_pcm_writei(pcm, samples, 16) != 16 ||
