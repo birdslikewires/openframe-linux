@@ -897,20 +897,11 @@ OF_SOLOIST_LOGIN_STATE="$work/expiry-loop-runtime/login-state" \
 grep -qi 'refusing another CDN update' "$work/expiry-loop.out" ||
 	bad "expiry loop guard did not explain its refusal"
 
-# Package fixture: an ARMhf stand-in keeps the test network-free. Production
-# builds still verify the exact upstream release SHA and source revision.
-shim_fixture=$work/shim-fixture
-mkdir -p "$shim_fixture/files"
-armelf "$shim_fixture/files/libpulse.so.0"
-printf 'MIT test fixture\n' > "$shim_fixture/files/LICENSE"
-printf 'fixture\n' > "$shim_fixture/files/SOURCE_REVISION"
-tar -C "$shim_fixture/files" -czf \
-	"$shim_fixture/soloist-shim-0.2.13-armhf.tar.gz" \
-	libpulse.so.0 LICENSE SOURCE_REVISION
+# Package fixture: ARMhf runtime stand-ins keep the test network-free while the
+# pinned Pulse source is still cross-compiled and packaged.
 fixture=$work/fixture/usr/lib/arm-linux-gnueabihf
 mkdir -p "$fixture"
 armelf "$fixture/ld-linux-armhf.so.3"
-printf 'fixture ARM libasound\n' > "$fixture/libasound.so.2"
 qemu_fixture=$work/qemu-fixture/usr
 mkdir -p "$qemu_fixture/bin" "$qemu_fixture/share/doc/qemu-user"
 printf '\177ELF\002\001\001\000fixture-i386-qemu-arm\n' > "$qemu_fixture/bin/qemu-arm"
@@ -919,8 +910,6 @@ printf 'fixture Debian qemu copyright\n' > "$qemu_fixture/share/doc/qemu-user/co
 mkdir -p "$work/out"
 OF_SOLOIST_RUNTIME_ROOT="$work/fixture" \
 	OF_SOLOIST_QEMU_ROOT="$work/qemu-fixture" \
-	OF_SOLOIST_SHIM_ARCHIVE="$shim_fixture/soloist-shim-0.2.13-armhf.tar.gz" \
-	OF_SOLOIST_SHIM_TEST_FIXTURE=1 \
 	bash "$root/spotify-soloist/build.sh" \
 		"$root/spotify-soloist" 26.12.999 "$work/out" >/dev/null
 main=$work/out/openframe-spotify-soloist_26.12.999_i386.deb
@@ -1017,10 +1006,8 @@ audio_helper=$work/extracted/usr/lib/openframe-spotify-soloist/soloist-audio-hos
 	bad "packaged host audio helper is not i386 ELF"
 source_revision=$(tr -d '[:space:]' < \
 	"$work/extracted/usr/lib/openframe-spotify-soloist/shim/SOURCE_REVISION")
-[ "$source_revision" = fixture ] || bad "test shim fixture was not packaged"
-grep -q 'c24f3851a097892fddb18171ae7c3201925e339d0827fb45589a02c33944d554' \
-	"$root/spotify-soloist/build.sh" ||
-	bad "production shim archive checksum is not pinned"
+[ "$source_revision" = f0924e7a8702c34e12a625908bf1dbfbc3687461 ] ||
+	bad "pinned shim source revision was not packaged"
 grep -q 'f0924e7a8702c34e12a625908bf1dbfbc3687461' \
 	"$root/spotify-soloist/build.sh" ||
 	bad "production shim source revision is not pinned"
