@@ -130,6 +130,7 @@ OF_SOLOIST_HOST_ARCH=i386 \
 	OF_SOLOIST_CREDENTIAL_SHIM="$work/libsoloist-credential.so.0" \
 	OF_SOLOIST_CREDENTIAL=/run/credentials/openframe-spotify-soloist.service/soloist-api-key \
 	OF_SOLOIST_LOGIN_STATE=/run/openframe-spotify-soloist/login-state \
+	OF_SOLOIST_AUDIO_SOCKET=/run/openframe-spotify-soloist/audio.sock \
 	OF_SOLOIST_BINARY="$work/soloist" \
 	OF_SOLOIST_QEMU_ENV="$work/qemu.env" \
 	OF_SOLOIST_QEMU_ARGS="$work/qemu.args" \
@@ -152,6 +153,7 @@ grep -qx "LD_LIBRARY_PATH=$archlib" "$work/qemu.args" &&
 	grep -qx "$work/soloist" "$work/qemu.args" &&
 	grep -qx 'OF_SOLOIST_CREDENTIAL=/run/credentials/openframe-spotify-soloist.service/soloist-api-key' "$work/qemu.args" &&
 grep -qx 'OF_SOLOIST_LOGIN_STATE=/run/openframe-spotify-soloist/login-state' "$work/qemu.args" &&
+	grep -qx 'OF_SOLOIST_AUDIO_SOCKET=/run/openframe-spotify-soloist/audio.sock' "$work/qemu.args" &&
 	! grep -q -- '--api-key' "$work/qemu.args" &&
 	! grep -q 'direct-qemu-key' "$work/qemu.args" &&
 	! grep -q 'soloist-launcher' "$work/qemu.args" ||
@@ -243,6 +245,76 @@ if qemu-arm -L /usr/arm-linux-gnueabihf \
 fi
 grep -q 'NUL byte' "$work/nul-credential.out" ||
 	bad "embedded NUL failure was not explicit"
+
+# The ARM guest must transport PCM over AF_UNIX to a native host helper. The
+# helper is given a mock aplay only for this test; production fixes it to
+# /usr/bin/aplay -D default.
+cat > "$work/host-audio-test.c" <<'HOSTAUDIO'
+#include "host_pcm.h"
+
+#include <stdio.h>
+
+int
+main(void)
+{
+	snd_pcm_t *pcm = NULL;
+	snd_pcm_hw_params_t *hw = NULL;
+	float samples[32] = { 0 };
+	snd_pcm_uframes_t period = 32;
+
+	if (snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, 0) < 0 ||
+	    snd_pcm_hw_params_malloc(&hw) < 0 ||
+	    snd_pcm_hw_params_any(pcm, hw) < 0 ||
+	    snd_pcm_hw_params_set_access(pcm, hw,
+		SND_PCM_ACCESS_RW_INTERLEAVED) < 0 ||
+	    snd_pcm_hw_params_set_format(pcm, hw, SND_PCM_FORMAT_FLOAT_LE) < 0 ||
+	    snd_pcm_hw_params_set_rate(pcm, hw, 44100, 0) < 0 ||
+	    snd_pcm_hw_params_set_channels(pcm, hw, 2) < 0 ||
+	    snd_pcm_hw_params_set_period_size_near(pcm, hw, &period, NULL) < 0 ||
+	    snd_pcm_hw_params_set_buffer_size(pcm, hw, 128, 0) < 0 ||
+	    snd_pcm_hw_params(pcm, hw) < 0 ||
+	    snd_pcm_prepare(pcm) < 0 ||
+	    snd_pcm_writei(pcm, samples, 16) != 16 ||
+	    snd_pcm_drop(pcm) < 0 ||
+	    snd_pcm_close(pcm) < 0)
+		return 1;
+	snd_pcm_hw_params_free(hw);
+	return 0;
+}
+HOSTAUDIO
+arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror \
+	-I"$root/spotify-soloist" \
+	-I"$root/spotify-soloist/apulse-guest/src" \
+	-o "$work/host-audio-test" \
+	"$work/host-audio-test.c" \
+	"$root/spotify-soloist/apulse-guest/src/host_pcm.c"
+gcc -O2 -Wall -Wextra -Werror -I"$root/spotify-soloist" \
+	-o "$work/soloist-audio-host" "$root/spotify-soloist/soloist-audio-host.c"
+cat > "$work/aplay-mock" <<'APLAY'
+#!/bin/sh
+cat > "$OF_TEST_AUDIO_OUT"
+APLAY
+chmod 0755 "$work/aplay-mock"
+: > "$work/audio.raw"
+OF_SOLOIST_APLAY_BIN="$work/aplay-mock" \
+	OF_TEST_AUDIO_OUT="$work/audio.raw" \
+	"$work/soloist-audio-host" "$work/audio.sock" \
+	>"$work/audio-host.out" 2>&1 &
+audio_host=$!
+for _ in $(seq 1 100); do
+	[ -S "$work/audio.sock" ] && break
+	sleep 0.01
+done
+[ -S "$work/audio.sock" ] || bad "host audio helper did not create its socket"
+qemu-arm -L /usr/arm-linux-gnueabihf \
+	-E "OF_SOLOIST_AUDIO_SOCKET=$work/audio.sock" \
+	"$work/host-audio-test"
+kill "$audio_host"
+wait "$audio_host" || true
+[ "$(stat -c %s "$work/audio.raw")" -eq 128 ] ||
+	bad "host audio bridge changed or dropped ARM guest PCM frames"
+grep -q 'format=FLOAT_LE rate=44100 channels=2' "$work/audio-host.out" ||
+	bad "host audio bridge did not receive PCM format metadata"
 
 # Exercise the ZeroConf guard through real socket I/O under the ARM preload.
 # The duplicate is consumed at the guest libc boundary and answered with the
@@ -519,8 +591,6 @@ main(void)
 	const char *state_path = getenv("OF_SOLOIST_LOGIN_STATE");
 	char request[1024];
 	char received[1024];
-	struct iovec input = { received, sizeof(received) };
-	struct msghdr incoming = { 0 };
 	int pair[2];
 	int length;
 	ssize_t n;
@@ -536,13 +606,12 @@ main(void)
 	}
 
 	length = make_add_user(request, sizeof(request), "persisted-user");
-	incoming.msg_iov = &input;
-	incoming.msg_iovlen = 1;
+
 	failed |= check(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0,
 		"persistent duplicate socket setup failed");
 	failed |= check(send_all(pair[0], request, (size_t)length) == 0,
 		"persistent duplicate send failed");
-	n = recvmsg(pair[1], &incoming, 0);
+	n = read(pair[1], received, sizeof(received));
 	failed |= check(n == 0, "persistent same-user request reached Soloist");
 	n = recv(pair[0], received, sizeof(received), 0);
 	failed |= check(n > 0 &&
@@ -701,6 +770,7 @@ cat > "$work/soloist-start" <<'START'
 printf 'API_KEY=%s\nOF_SOLOIST_CREDENTIAL=%s\n' \
 	"${API_KEY-unset}" "${OF_SOLOIST_CREDENTIAL-unset}" > "$OF_SOLOIST_START_ENV"
 printf 'APULSE_DIAG=%s\n' "${APULSE_DIAG-unset}" >> "$OF_SOLOIST_START_ENV"
+printf 'OF_SOLOIST_AUDIO_SOCKET=%s\n' "${OF_SOLOIST_AUDIO_SOCKET-unset}" >> "$OF_SOLOIST_START_ENV"
 : > "$OF_SOLOIST_START_ARGS"
 for arg; do printf '%s\n' "$arg" >> "$OF_SOLOIST_START_ARGS"; done
 echo run >> "$OF_SOLOIST_START_COUNT"
@@ -722,11 +792,15 @@ done
 START
 chmod 0755 "$work/soloist-start"
 mkdir -p "$work/runtime"
+gcc -O2 -Wall -Wextra -Werror -I"$root/spotify-soloist" \
+	-o "$work/soloist-audio-host" "$root/spotify-soloist/soloist-audio-host.c"
 OF_SOLOIST_WRAPPER="$work/soloist-start" \
 	OF_SOLOIST_ACQUIRE="$work/soloist-acquire-mock" \
+	OF_SOLOIST_AUDIO_HELPER="$work/soloist-audio-host" \
 	OF_SOLOIST_STATE_DIR="$state" \
 	OF_SOLOIST_RUNTIME_DIR="$work/runtime" \
 	OF_SOLOIST_LOGIN_STATE="$work/runtime/login-state" \
+	OF_SOLOIST_AUDIO_SOCKET="$work/runtime/audio.sock" \
 	OF_SOLOIST_PLAYER_NAME="$work/player-name" \
 	OF_SOLOIST_CREDENTIAL=/run/credentials/openframe-spotify-soloist.service/soloist-api-key \
 	OF_SOLOIST_VERBOSE=1 \
@@ -747,6 +821,8 @@ grep -qx 'OF_SOLOIST_CREDENTIAL=/run/credentials/openframe-spotify-soloist.servi
 	"$work/start.env" || bad "service did not pass the credential path"
 grep -qx 'APULSE_DIAG=1' "$work/start.env" ||
 	bad "verbose mode did not enable APULSE diagnostics"
+grep -qx "OF_SOLOIST_AUDIO_SOCKET=$work/runtime/audio.sock" "$work/start.env" ||
+	bad "service did not pass the host audio socket"
 grep -qx 'persistent-service-user' "$work/login.seen" ||
 	bad "service did not persist Soloist's logged-in user"
 [ -e "$work/logout.seen" ] ||
@@ -784,6 +860,7 @@ ACQUIRE
 chmod 0755 "$work/expiry-soloist" "$work/expiry-acquire"
 OF_SOLOIST_WRAPPER="$work/expiry-soloist" \
 	OF_SOLOIST_ACQUIRE="$work/expiry-acquire" \
+OF_SOLOIST_AUDIO_HELPER="$work/soloist-audio-host" \
 	OF_SOLOIST_STATE_DIR="$expiry" \
 OF_SOLOIST_RUNTIME_DIR="$work/expiry-runtime" \
 OF_SOLOIST_LOGIN_STATE="$work/expiry-runtime/login-state" \
@@ -804,6 +881,7 @@ rm -f "$work/expiry.count" "$work/expiry-acquire.log"
 sha256sum "$expiry/bin/soloist" | awk '{print $1}' > "$expiry/expiry-refresh.sha256"
 OF_SOLOIST_WRAPPER="$work/expiry-soloist" \
 	OF_SOLOIST_ACQUIRE="$work/expiry-acquire" \
+OF_SOLOIST_AUDIO_HELPER="$work/soloist-audio-host" \
 	OF_SOLOIST_STATE_DIR="$expiry" \
 OF_SOLOIST_RUNTIME_DIR="$work/expiry-loop-runtime" \
 OF_SOLOIST_LOGIN_STATE="$work/expiry-loop-runtime/login-state" \
@@ -882,6 +960,7 @@ grep -q 'openframe-spotify-soloist.service' <<< "$contents" &&
 	grep -q 'spotify-soloist-service' <<< "$contents" &&
 	grep -q 'shim/libpulse.so.0' <<< "$contents" &&
 	grep -q 'shim/libsoloist-credential.so.0' <<< "$contents" &&
+	grep -q 'soloist-audio-host' <<< "$contents" &&
 	grep -q 'soloist-acquire' <<< "$contents" ||
 	bad "service or pinned shim is missing from package"
 ! grep -q 'soloist-launcher' <<< "$contents" ||
@@ -929,6 +1008,10 @@ credential_shim=$work/extracted/usr/lib/openframe-spotify-soloist/shim/libsolois
 [ "$(od -An -tx1 -j18 -N2 "$credential_shim" | tr -d '[:space:]')" = 2800 ] &&
 	[ $(( $(od -An -tu4 -j36 -N4 "$credential_shim" | tr -d '[:space:]') & 1024 )) -ne 0 ] ||
 	bad "packaged credential interposer is not hard-float ARM32"
+audio_helper=$work/extracted/usr/lib/openframe-spotify-soloist/soloist-audio-host
+[ "$(od -An -tx1 -j4 -N1 "$audio_helper" | tr -d '[:space:]')" = 01 ] &&
+	[ "$(od -An -tx1 -j18 -N2 "$audio_helper" | tr -d '[:space:]')" = 0300 ] ||
+	bad "packaged host audio helper is not i386 ELF"
 source_revision=$(tr -d '[:space:]' < \
 	"$work/extracted/usr/lib/openframe-spotify-soloist/shim/SOURCE_REVISION")
 [ "$source_revision" = fixture ] || bad "test shim fixture was not packaged"

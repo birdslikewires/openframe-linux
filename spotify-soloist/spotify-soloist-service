@@ -8,13 +8,16 @@ set -u
 SOLOIST=${OF_SOLOIST_WRAPPER:-/usr/lib/openframe-spotify-soloist/soloist-qemu}
 ACQUIRE=${OF_SOLOIST_ACQUIRE:-/usr/lib/openframe-spotify-soloist/soloist-acquire}
 PREFERENCES=${OF_SOLOIST_PREFERENCES:-/usr/lib/openframe-spotify-soloist/soloist-preferences}
+AUDIO_HELPER=${OF_SOLOIST_AUDIO_HELPER:-/usr/lib/openframe-spotify-soloist/soloist-audio-host}
 STATE=${OF_SOLOIST_STATE_DIR:-/var/lib/openframe-spotify-soloist}
 RUNTIME=${OF_SOLOIST_RUNTIME_DIR:-${RUNTIME_DIRECTORY:-/run/openframe-spotify-soloist}}
 LOGIN_STATE=${OF_SOLOIST_LOGIN_STATE:-$RUNTIME/login-state}
+AUDIO_SOCKET=${OF_SOLOIST_AUDIO_SOCKET:-$RUNTIME/audio.sock}
 PLAYER_NAME=${OF_SOLOIST_PLAYER_NAME:-/etc/openframe/player-name}
 BIN=$STATE/bin/soloist
 REFRESH_MARKER=$STATE/expiry-refresh.sha256
 CHILD=""
+AUDIO_CHILD=""
 EXTRA_ARGS=()
 
 case "${OF_SOLOIST_VERBOSE:-0}" in
@@ -36,7 +39,9 @@ cleanup() {
 	[ -n "$CHILD" ] && wait "$CHILD" 2>/dev/null
 	[ -n "${TRACKER:-}" ] && kill "$TRACKER" 2>/dev/null
 	[ -n "${TRACKER:-}" ] && wait "$TRACKER" 2>/dev/null
-	rm -f "$LOGIN_STATE" "${OUTPUT_FIFO:-}"
+	[ -n "$AUDIO_CHILD" ] && kill "$AUDIO_CHILD" 2>/dev/null
+	[ -n "$AUDIO_CHILD" ] && wait "$AUDIO_CHILD" 2>/dev/null
+	rm -f "$LOGIN_STATE" "$AUDIO_SOCKET" "${OUTPUT_FIFO:-}"
 	exit "$status"
 }
 trap cleanup EXIT
@@ -63,6 +68,19 @@ if ! OF_SOLOIST_ROOT="$STATE" "$ACQUIRE" ensure; then
 	exit 75
 fi
 "$PREFERENCES" "$STATE/data"
+
+"$AUDIO_HELPER" "$AUDIO_SOCKET" &
+AUDIO_CHILD=$!
+for _ in $(seq 1 100); do
+	[ -S "$AUDIO_SOCKET" ] && break
+	kill -0 "$AUDIO_CHILD" 2>/dev/null || {
+		echo "openframe-spotify-soloist: host audio helper exited before startup" >&2
+		exit 75
+	}
+	sleep 0.01
+done
+[ -S "$AUDIO_SOCKET" ] ||
+	{ echo "openframe-spotify-soloist: host audio socket was not created" >&2; exit 75; }
 
 track_output() {
 	local line user tmp

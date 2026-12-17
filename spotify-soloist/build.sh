@@ -16,10 +16,6 @@ QEMU_VERSION=1:10.0.13+ds-0+deb13u1
 QEMU_SHA256=ac72cb41df4f296756b227dbf31158f4acd30993b348431f6e96fbf72630cc1c
 SHIM_VERSION=0.2.13
 SHIM_REVISION=f0924e7a8702c34e12a625908bf1dbfbc3687461
-SHIM_SHA256=c24f3851a097892fddb18171ae7c3201925e339d0827fb45589a02c33944d554
-SHIM_ELF_SHA256=89512519b91bb08503b3c884f808be460524f667cfe3e70982cda8c8d6d30be4
-SHIM_ARCHIVE=soloist-shim-${SHIM_VERSION}-armhf.tar.gz
-SHIM_URL=https://github.com/foonerd/alsa_soloist_connect/releases/download/shim-v${SHIM_VERSION}/$SHIM_ARCHIVE
 
 export DEBIAN_FRONTEND=noninteractive
 work=$(mktemp -d)
@@ -30,7 +26,8 @@ mkdir -p "$runtime_source" "$work/debs" "$work/qemu-debs"
 if [ -z "${OF_SOLOIST_RUNTIME_ROOT:-}" ] || [ -z "${OF_SOLOIST_QEMU_ROOT:-}" ]; then
 	apt-get -qq --error-on=any update
 	apt-get -qq install -y --no-install-recommends ca-certificates dpkg-dev \
-		apt-utils curl coreutils gcc-arm-linux-gnueabihf \
+		apt-utils curl coreutils gcc gcc-multilib libc6-dev-i386 \
+		gcc-arm-linux-gnueabihf \
 		libc6-dev-armhf-cross >/dev/null
 	[ -n "${OF_SOLOIST_RUNTIME_ROOT:-}" ] || dpkg --add-architecture armhf
 	[ -n "${OF_SOLOIST_QEMU_ROOT:-}" ] || dpkg --add-architecture i386
@@ -44,7 +41,7 @@ else
 	apt-get -y --download-only --no-install-recommends \
 		-o Dir::Cache::archives="$work/debs" \
 		-o APT::Keep-Downloaded-Packages=true \
-		install libasound2t64:armhf libc6:armhf libgcc-s1:armhf \
+		install libc6:armhf libgcc-s1:armhf \
 		libatomic1:armhf >/dev/null
 	: > "$work/runtime.packages"
 	for deb in "$work/debs"/*.deb; do
@@ -215,6 +212,8 @@ install -m 0755 "$here/soloist-qemu" "$pkg/usr/lib/$PKG/soloist-qemu"
 install -m 0755 "$here/soloist-acquire" "$pkg/usr/lib/$PKG/soloist-acquire"
 install -m 0755 "$here/soloist-preferences" "$pkg/usr/lib/$PKG/soloist-preferences"
 install -m 0755 "$here/spotify-soloist-service" "$pkg/usr/lib/$PKG/spotify-soloist-service"
+gcc -m32 -Os -s -Wall -Wextra -Werror -I"$here" \
+	-o "$pkg/usr/lib/$PKG/soloist-audio-host" "$here/soloist-audio-host.c"
 arm-linux-gnueabihf-gcc -Os -s -shared -fPIC -Wall -Wextra -Werror \
 	-o "$work/libsoloist-credential.so.0" "$here/soloist-credential.c" -ldl
 install -m 0644 "$here/openframe-spotify-soloist.service" \
@@ -227,36 +226,29 @@ chmod 0600 "$pkg/etc/openframe-spotify-soloist/service.env"
 install -m 0644 "$here/README.md" "$pkg/usr/share/doc/$PKG/README.md"
 install -m 0644 "$here/copyright" "$pkg/usr/share/doc/$PKG/copyright"
 
-shim_archive=${OF_SOLOIST_SHIM_ARCHIVE:-$work/$SHIM_ARCHIVE}
-# The unit test sets SHIM_TEST_FIXTURE with a generated local archive so that
-# its package checks stay network-free. Release builds never set this variable
-# and always verify the published archive, ELF hash and source revision.
-if [ -z "${OF_SOLOIST_SHIM_TEST_FIXTURE:-}" ] && [ "$shim_archive" = "$work/$SHIM_ARCHIVE" ]; then
-	curl --proto '=https' --tlsv1.2 -fsSL "$SHIM_URL" -o "$shim_archive"
-fi
-shim=$work/shim
-mkdir -p "$shim"
-[ -f "$shim_archive" ] || { echo "shim archive is unavailable: $shim_archive" >&2; exit 1; }
-tar -xzf "$shim_archive" -C "$shim"
-if [ -z "${OF_SOLOIST_SHIM_TEST_FIXTURE:-}" ]; then
-	printf '%s  %s\n' "$SHIM_SHA256" "$shim_archive" | sha256sum -c - >/dev/null
-	test "$(tr -d '[:space:]' < "$shim/SOURCE_REVISION")" = "$SHIM_REVISION" ||
-		{ echo "ARMhf shim source revision changed" >&2; exit 1; }
-	test "$(sha256sum "$shim/libpulse.so.0" | awk '{print $1}')" = "$SHIM_ELF_SHA256" ||
-		{ echo "ARMhf shim ELF checksum changed" >&2; exit 1; }
-fi
-[ "$(od -An -tx1 -N4 "$shim/libpulse.so.0" | tr -d '[:space:]')" = 7f454c46 ] &&
-[ "$(od -An -tx1 -j4 -N1 "$shim/libpulse.so.0" | tr -d '[:space:]')" = 01 ] &&
-[ "$(od -An -tx1 -j5 -N1 "$shim/libpulse.so.0" | tr -d '[:space:]')" = 01 ] &&
-[ "$(od -An -tx1 -j18 -N2 "$shim/libpulse.so.0" | tr -d '[:space:]')" = 2800 ] &&
-[ $(( $(od -An -tu4 -j36 -N4 "$shim/libpulse.so.0" | tr -d '[:space:]') & 1024 )) -ne 0 ] ||
+arm-linux-gnueabihf-gcc -Os -s -shared -fPIC -fvisibility=hidden \
+	-Wall -Wextra -Werror -Wno-unused-parameter \
+	-I"$here" -I"$here/apulse-guest/include" -I"$here/apulse-guest/src" \
+	-o "$work/libpulse.so.0" \
+	"$here/apulse-guest/src/mainloop.c" \
+	"$here/apulse-guest/src/support.c" \
+	"$here/apulse-guest/src/context.c" \
+	"$here/apulse-guest/src/stream.c" \
+	"$here/apulse-guest/src/ring.c" \
+	"$here/apulse-guest/src/host_pcm.c" \
+	-lm -lpthread -Wl,--version-script="$here/apulse-guest/pulse.sym"
+[ "$(od -An -tx1 -N4 "$work/libpulse.so.0" | tr -d '[:space:]')" = 7f454c46 ] &&
+[ "$(od -An -tx1 -j4 -N1 "$work/libpulse.so.0" | tr -d '[:space:]')" = 01 ] &&
+[ "$(od -An -tx1 -j5 -N1 "$work/libpulse.so.0" | tr -d '[:space:]')" = 01 ] &&
+[ "$(od -An -tx1 -j18 -N2 "$work/libpulse.so.0" | tr -d '[:space:]')" = 2800 ] &&
+[ $(( $(od -An -tu4 -j36 -N4 "$work/libpulse.so.0" | tr -d '[:space:]') & 1024 )) -ne 0 ] ||
 	{ echo "pinned shim is not little-endian ARMhf (hard-float ARM32)" >&2; exit 1; }
 install -d "$pkg/usr/lib/$PKG/shim"
-install -m 0755 "$shim/libpulse.so.0" "$pkg/usr/lib/$PKG/shim/libpulse.so.0"
+install -m 0755 "$work/libpulse.so.0" "$pkg/usr/lib/$PKG/shim/libpulse.so.0"
 install -m 0755 "$work/libsoloist-credential.so.0" \
 	"$pkg/usr/lib/$PKG/shim/libsoloist-credential.so.0"
-install -m 0644 "$shim/LICENSE" "$shim/SOURCE_REVISION" \
-	"$pkg/usr/lib/$PKG/shim/"
+install -m 0644 "$here/apulse-guest/LICENSE" "$pkg/usr/lib/$PKG/shim/LICENSE"
+printf '%s\n' "$SHIM_REVISION" > "$pkg/usr/lib/$PKG/shim/SOURCE_REVISION"
 install -m 0755 "$here/postinst" "$pkg/DEBIAN/postinst"
 install -m 0755 "$here/prerm" "$pkg/DEBIAN/prerm"
 install -m 0755 "$here/postrm" "$pkg/DEBIAN/postrm"
@@ -278,9 +270,9 @@ Breaks: qemu-user-binfmt
 Homepage: https://github.com/foonerd/alsa_soloist_connect
 Description: Spotify Connect directly on OpenFrame ALSA audio
  Acquires and runs one official ARM32 Spotify Soloist executable through
- qemu-arm with a pinned ARMhf libpulse-to-ALSA shim. Output goes through
- OpenFrame's existing ALSA default. No PulseAudio, PipeWire, Lyrion, ffmpeg
- or relay runs.
+ qemu-arm with a pinned ARMhf Pulse shim. Guest PCM crosses an AF_UNIX socket
+ to a native i386 host helper and OpenFrame's existing ALSA default. No
+ PulseAudio, PipeWire, Lyrion, ffmpeg or relay runs.
 CONTROL
 
 mkdir -p "$out"

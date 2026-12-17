@@ -14,6 +14,7 @@ SOLOIST=${OF_SOLOIST_BINARY:-/var/lib/openframe-spotify-soloist/bin/soloist}
 HOST_ARCH=${OF_SOLOIST_HOST_ARCH:-}
 CREDENTIAL=${OF_SOLOIST_CREDENTIAL:-}
 LOGIN_STATE=${OF_SOLOIST_LOGIN_STATE:-}
+AUDIO_SOCKET=${OF_SOLOIST_AUDIO_SOCKET:-}
 
 fail() {
 	echo "openframe-spotify-soloist: $*" >&2
@@ -55,8 +56,10 @@ done
 unset LD_PRELOAD LD_LIBRARY_PATH API_KEY APULSE_EXTERNAL_VOLUME OF_SOLOIST_VERBOSE
 HOST_CREDENTIAL=$CREDENTIAL
 HOST_LOGIN_STATE=$LOGIN_STATE
+HOST_AUDIO_SOCKET=$AUDIO_SOCKET
 unset OF_SOLOIST_CREDENTIAL
 unset OF_SOLOIST_LOGIN_STATE
+unset OF_SOLOIST_AUDIO_SOCKET
 APULSE_PLAYBACK_DEVICE=default
 export APULSE_PLAYBACK_DEVICE
 
@@ -79,11 +82,16 @@ case "$LOGIN_STATE" in
 	/run/openframe-spotify-soloist/login-state) ;;
 	*) fail "invalid runtime login-state path" ;;
 esac
+case "$AUDIO_SOCKET" in
+	/run/openframe-spotify-soloist/audio.sock) ;;
+	*) fail "invalid runtime audio-socket path" ;;
+esac
 
 exec "$QEMU" -L "$SYSROOT" \
 	-E "LD_PRELOAD=$CREDENTIAL_SHIM:$SHIM" \
 	-E "LD_LIBRARY_PATH=$ARCHLIB" \
 	-E "OF_SOLOIST_CREDENTIAL=$HOST_CREDENTIAL" \
 	-E "OF_SOLOIST_LOGIN_STATE=$HOST_LOGIN_STATE" \
+	-E "OF_SOLOIST_AUDIO_SOCKET=$HOST_AUDIO_SOCKET" \
 	"$LOADER" --library-path "$ARCHLIB" \
 	"$SOLOIST" "$@"

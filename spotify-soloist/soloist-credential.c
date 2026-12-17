@@ -32,6 +32,8 @@ typedef ssize_t (*sendto_fn)(int, const void *, size_t, int,
 typedef ssize_t (*recv_fn)(int, void *, size_t, int);
 typedef ssize_t (*recvfrom_fn)(int, void *, size_t, int,
 	struct sockaddr *, socklen_t *);
+typedef ssize_t (*read_fn)(int, void *, size_t);
+typedef ssize_t (*readv_fn)(int, const struct iovec *, int);
 typedef ssize_t (*write_fn)(int, const void *, size_t);
 typedef ssize_t (*writev_fn)(int, const struct iovec *, int);
 typedef ssize_t (*sendmsg_fn)(int, const struct msghdr *, int);
@@ -796,6 +798,55 @@ recv(int fd, void *buffer, size_t length, int flags)
 		return -1;
 	received = real_recv(fd, buffer, length, flags);
 	return guard_receive(fd, buffer, length, flags, received);
+}
+
+static int
+fd_is_socket(int fd)
+{
+	int type;
+	socklen_t length = sizeof(type);
+
+	return getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) == 0;
+}
+
+ssize_t
+read(int fd, void *buffer, size_t length)
+{
+	read_fn real_read = (read_fn)dlsym(RTLD_NEXT, "read");
+	ssize_t received;
+
+	if (!real_read)
+		return -1;
+	received = real_read(fd, buffer, length);
+	return fd_is_socket(fd) ?
+		guard_receive(fd, buffer, length, 0, received) : received;
+}
+
+ssize_t
+readv(int fd, const struct iovec *vectors, int count)
+{
+	readv_fn real_readv = (readv_fn)dlsym(RTLD_NEXT, "readv");
+	ssize_t received;
+	size_t remaining;
+	int i;
+
+	if (!real_readv)
+		return -1;
+	received = real_readv(fd, vectors, count);
+	if (received <= 0 || !fd_is_socket(fd))
+		return received;
+	remaining = (size_t)received;
+	for (i = 0; i < count && remaining; i++) {
+		size_t used = vectors[i].iov_len;
+
+		if (used > remaining)
+			used = remaining;
+		if (guard_receive(fd, vectors[i].iov_base, used, 0,
+		    (ssize_t)used) == 0)
+			return 0;
+		remaining -= used;
+	}
+	return received;
 }
 
 ssize_t

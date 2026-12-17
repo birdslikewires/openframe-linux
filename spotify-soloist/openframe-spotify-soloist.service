@@ -27,6 +27,7 @@ Environment=HOME=%S/openframe-spotify-soloist
 Environment=XDG_RUNTIME_DIR=%t/openframe-spotify-soloist
 Environment=OF_SOLOIST_CREDENTIAL=%d/soloist-api-key
 Environment=OF_SOLOIST_LOGIN_STATE=%t/openframe-spotify-soloist/login-state
+Environment=OF_SOLOIST_AUDIO_SOCKET=%t/openframe-spotify-soloist/audio.sock
 # Software volume leaves OpenFrame's hardware/software ALSA mixer untouched.
 # Leave APULSE_EXTERNAL_VOLUME unset unless the operator deliberately wires
 # Soloist volume events to another mixer.

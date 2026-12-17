@@ -6,12 +6,14 @@ audio path is:
 
 ```text
 Spotify -> official ARM32 Soloist -> qemu-arm
-        -> pinned ARMhf libpulse-to-ALSA shim -> ARMhf libasound
-        -> /dev/snd -> /etc/asound.conf -> OpenFrame output
+        -> pinned ARMhf Pulse shim -> AF_UNIX PCM packets
+        -> native i386 host bridge -> aplay -D default
+        -> /etc/asound.conf -> OpenFrame output
 ```
 
-There is no PulseAudio or PipeWire daemon, LMS plugin, ffmpeg process, FIFO,
-HTTP/audio relay or re-streamed network audio.
+There is no PulseAudio or PipeWire daemon, LMS plugin, ffmpeg process, guest
+ALSA ioctl path, HTTP/audio relay or re-streamed network audio. One small
+native host helper owns the ALSA device.
 
 ## Why a shim is needed
 
@@ -25,8 +27,9 @@ upstream for the Soloist builds through 1.3.10.
 This is intentionally an ABI-specific third-party shim, not a general
 PulseAudio replacement. If a future Soloist looks up a symbol not in that
 list, startup fails and the shim must be revalidated/pinned again. The package
-verifies the release archive, source revision, extracted ARMhf ELF and SHA-256
-at build time. It installs the released ARMhf library plus its MIT licence.
+retains that pinned source revision and builds its Pulse ABI implementation
+with OpenFrame's host-PCM transport. It installs the rebuilt ARMhf library plus
+the upstream MIT licence.
 
 ## Where this belongs
 
@@ -50,8 +53,8 @@ provides a separate `openframe-linux` package while keeping the base image and
 
    `openframe-spotify-soloist-armhf-runtime` and
    `openframe-spotify-soloist-qemu-arm` are exact-version dependencies. At
-   build time the runtime resolves `libasound2t64:armhf`, glibc, GCC/atomic
-   packages and their transitive dependencies with Debian Trixie apt, records
+   build time the runtime resolves glibc, GCC/atomic and ARMhf support packages
+   and their transitive dependencies with Debian Trixie apt, records
    their versions/checksums/copyrights, then installs that ARMhf library tree
    in an isolated sysroot. The QEMU package extracts only the statically linked
    i386 `qemu-arm` binary from the pinned Debian `qemu-user` package and retains
@@ -126,11 +129,12 @@ The wrapper explicitly invokes:
   -E LD_PRELOAD=.../shim/libsoloist-credential.so.0:.../shim/libpulse.so.0
   -E LD_LIBRARY_PATH=.../usr/lib/arm-linux-gnueabihf
   -E OF_SOLOIST_CREDENTIAL=/run/credentials/.../soloist-api-key
+  -E OF_SOLOIST_AUDIO_SOCKET=/run/openframe-spotify-soloist/audio.sock
   /var/lib/openframe-spotify-soloist/bin/soloist <arguments>
 ```
 
 Host `LD_PRELOAD` and `LD_LIBRARY_PATH` are cleared before exec; the ARM loader
-preloads the ARMhf shim and resolves the isolated ARMhf libasound tree. Soloist
+preloads the ARMhf shim and resolves the isolated ARMhf runtime. Soloist
 is passed directly to the ARM loader: no guest `execve` asks the i386 host
 kernel to execute an ARM ELF. The package conflicts with `qemu-user-binfmt`,
 so ARM execution never depends on a system-wide binfmt registration.
@@ -157,14 +161,15 @@ command line. Any key used with one of those versions must be treated as
 exposed: revoke/rotate it at the provider, then run
 `sudo of-spotify-soloist set-api-key` with the replacement before restarting.
 
-The service runs one Soloist/QEMU process with access to the `audio` group. It
-does not start PulseAudio, PipeWire, a sink router, ffmpeg or any second audio
-process.
+The service runs one Soloist/QEMU process plus the small native host audio
+helper, both with access to the `audio` group. It does not start PulseAudio,
+PipeWire, a sink router or ffmpeg.
 
 ## Footprint
 
-The pinned shim archive is 21,808 bytes and its installed `libpulse.so.0` is
-45,044 bytes. The official ARM32 Soloist currently installs at roughly 28 MiB.
+The rebuilt Pulse shim remains small and the i386 audio helper uses the
+existing `aplay` executable rather than adding a Pulse or GStreamer runtime.
+The official ARM32 Soloist currently installs at roughly 28 MiB.
 The private QEMU component takes the one 12,544,120-byte statically linked
 `qemu-arm` binary from Debian's i386
 `qemu-user 1:10.0.13+ds-0+deb13u1` package. Its package metadata enforces a
@@ -177,9 +182,8 @@ atomic libraries; every exact Debian package, version and archive checksum is
 recorded in the runtime package.
 
 Using the shim avoids PulseAudio's daemon, utility set, GStreamer/FFmpeg path
-and network/monitor relay altogether. That keeps the audio-side overhead to
-Soloist, the private ARM-only QEMU component and the 45 KB shim while
-preserving the Debian QEMU/runtime provenance.
+and network/monitor relay altogether. The only additional audio process is a
+tiny host bridge supervising `aplay`.
 
 ## Update and expiry
 
@@ -301,10 +305,10 @@ runtime change only with package updates.
   x86_64 or arm64.
 - `shim ... is not a hard-float ARM32 ELF`: reinstall the package; the QEMU guest and
   shim architectures must both be ARM hard-float.
-- Loader/libasound failure: reinstall
+- Loader/runtime failure: reinstall
   `openframe-spotify-soloist-armhf-runtime` and run the package test command.
 - Missing private QEMU: reinstall `openframe-spotify-soloist-qemu-arm`.
-- ALSA open/rate failure: the selected Settings, Audio output must be usable
+- Host audio bridge or ALSA open/rate failure: the selected Settings, Audio output must be usable
   through ALSA `default`; inspect the selected mode and device holders with
   `of-audio status` and `aplay -L`, then test with `aplay -D default`. A `direct=yes`
   DAC is intentionally exclusive; another service holding its PCM will produce
