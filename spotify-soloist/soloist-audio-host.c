@@ -38,7 +38,7 @@ aplay_format(unsigned format)
 }
 
 static void
-stop_player(struct host_audio *audio)
+stop_player(struct host_audio *audio, int force)
 {
 	int status;
 
@@ -46,7 +46,8 @@ stop_player(struct host_audio *audio)
 		close(audio->input);
 	audio->input = -1;
 	if (audio->player > 0) {
-		kill(audio->player, SIGTERM);
+		if (force)
+			kill(audio->player, SIGTERM);
 		while (waitpid(audio->player, &status, 0) < 0 && errno == EINTR)
 			;
 	}
@@ -167,14 +168,14 @@ serve_client(int client)
 			audio.rate = packet->rate;
 			audio.channels = packet->channels;
 			audio.format = packet->format;
-			stop_player(&audio);
+			stop_player(&audio, 1);
 			error = start_player(&audio);
 			break;
 		case OF_AUDIO_PREPARE:
 			error = start_player(&audio);
 			break;
 		case OF_AUDIO_DROP:
-			stop_player(&audio);
+			stop_player(&audio, 1);
 			break;
 		case OF_AUDIO_PCM:
 			if (audio.input < 0)
@@ -184,7 +185,7 @@ serve_client(int client)
 					buffer + sizeof(*packet), packet->length);
 			break;
 		case OF_AUDIO_CLOSE:
-			stop_player(&audio);
+			stop_player(&audio, 0);
 			return;
 		default:
 			error = -ENOTSUP;
@@ -193,13 +194,13 @@ serve_client(int client)
 		if (error) {
 			fprintf(stderr, "soloist-audio-host: operation failed: %d\n",
 				-error);
-			stop_player(&audio);
+			stop_player(&audio, 1);
 		}
 		if (send_ack(client, error ? OF_AUDIO_ERROR : OF_AUDIO_ACK,
 		    packet->frames, error) != 0)
 			break;
 	}
-	stop_player(&audio);
+	stop_player(&audio, 1);
 }
 
 int

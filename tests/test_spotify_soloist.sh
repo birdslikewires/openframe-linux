@@ -275,7 +275,6 @@ main(void)
 	    snd_pcm_hw_params(pcm, hw) < 0 ||
 	    snd_pcm_prepare(pcm) < 0 ||
 	    snd_pcm_writei(pcm, samples, 16) != 16 ||
-	    snd_pcm_drop(pcm) < 0 ||
 	    snd_pcm_close(pcm) < 0)
 		return 1;
 	snd_pcm_hw_params_free(hw);
@@ -309,6 +308,10 @@ done
 qemu-arm -L /usr/arm-linux-gnueabihf \
 	-E "OF_SOLOIST_AUDIO_SOCKET=$work/audio.sock" \
 	"$work/host-audio-test"
+for _ in $(seq 1 100); do
+	[ "$(stat -c %s "$work/audio.raw")" -eq 128 ] && break
+	sleep 0.01
+done
 kill "$audio_host"
 wait "$audio_host" || true
 [ "$(stat -c %s "$work/audio.raw")" -eq 128 ] ||
