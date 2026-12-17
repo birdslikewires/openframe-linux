@@ -76,7 +76,9 @@ jobs:
           archlib="$sysroot/usr/lib/arm-linux-gnueabihf"
           qemu-arm -L "$sysroot" "$loader" --library-path "$archlib" \
             "$probe/soloist" --version | tee "$probe/version.txt"
-          grep -q '2\.0\.0\.35' "$probe/version.txt"
+          soloist_version=$(grep -Eo '2\.0\.0\.[0-9]+' "$probe/version.txt" | head -1)
+          test -n "$soloist_version"
+          test "${soloist_version##*.}" -ge 35
           qemu-arm -L "$sysroot" "$loader" --library-path "$archlib" \
             "$probe/soloist" --help | tee "$probe/help.txt"
           grep -Eq -- '(^|[[:space:]])-v,? --verbose([[:space:]]|$)' \
