@@ -23,10 +23,12 @@ void
 shim_wakeup(pa_mainloop *m)
 {
     char x = 1;
+    ssize_t ignored;
 
-    if (m && m->wakeup[1] >= 0)
-        if (write(m->wakeup[1], &x, 1) < 0)
-            ;
+    if (m && m->wakeup[1] >= 0) {
+        ignored = write(m->wakeup[1], &x, 1);
+        (void)ignored;
+    }
 }
 
 static pa_io_event *
