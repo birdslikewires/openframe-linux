@@ -27,8 +27,8 @@ jobs:
       - name: Install test and package tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y apt-utils dpkg-dev gcc gcc-multilib \
-            libc6-dev-i386 gcc-arm-linux-gnueabihf qemu-user
+          sudo apt-get install -y apt-utils dpkg-dev gcc \
+            gcc-i686-linux-gnu gcc-arm-linux-gnueabihf qemu-user
 
       - name: Test Spotify Soloist package
         run: bash tests/test_spotify_soloist.sh
@@ -51,7 +51,7 @@ jobs:
             'apt-get -qq --error-on=any update &&
              apt-get -qq install -y --no-install-recommends \
                bash ca-certificates curl coreutils dpkg-dev apt-utils \
-               gcc gcc-multilib libc6-dev-i386 gcc-arm-linux-gnueabihf;
+               gcc gcc-i686-linux-gnu gcc-arm-linux-gnueabihf;
              bash spotify-soloist/build.sh spotify-soloist "$1" /src/out' \
             _ "$VERSION"
 

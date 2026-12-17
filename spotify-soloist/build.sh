@@ -26,7 +26,7 @@ mkdir -p "$runtime_source" "$work/debs" "$work/qemu-debs"
 if [ -z "${OF_SOLOIST_RUNTIME_ROOT:-}" ] || [ -z "${OF_SOLOIST_QEMU_ROOT:-}" ]; then
 	apt-get -qq --error-on=any update
 	apt-get -qq install -y --no-install-recommends ca-certificates dpkg-dev \
-		apt-utils curl coreutils gcc gcc-multilib libc6-dev-i386 \
+		apt-utils curl coreutils gcc gcc-i686-linux-gnu \
 		gcc-arm-linux-gnueabihf \
 		libc6-dev-armhf-cross >/dev/null
 	[ -n "${OF_SOLOIST_RUNTIME_ROOT:-}" ] || dpkg --add-architecture armhf
@@ -212,7 +212,7 @@ install -m 0755 "$here/soloist-qemu" "$pkg/usr/lib/$PKG/soloist-qemu"
 install -m 0755 "$here/soloist-acquire" "$pkg/usr/lib/$PKG/soloist-acquire"
 install -m 0755 "$here/soloist-preferences" "$pkg/usr/lib/$PKG/soloist-preferences"
 install -m 0755 "$here/spotify-soloist-service" "$pkg/usr/lib/$PKG/spotify-soloist-service"
-gcc -m32 -Os -s -Wall -Wextra -Werror -I"$here" \
+i686-linux-gnu-gcc -Os -s -Wall -Wextra -Werror -I"$here" \
 	-o "$pkg/usr/lib/$PKG/soloist-audio-host" "$here/soloist-audio-host.c"
 arm-linux-gnueabihf-gcc -Os -s -shared -fPIC -Wall -Wextra -Werror \
 	-o "$work/libsoloist-credential.so.0" "$here/soloist-credential.c" -ldl
