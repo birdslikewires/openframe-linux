@@ -10,6 +10,7 @@ ARCHLIB=$SYSROOT/usr/lib/arm-linux-gnueabihf
 LOADER=${OF_SOLOIST_LOADER:-$SYSROOT/lib/ld-linux-armhf.so.3}
 SHIM=${OF_SOLOIST_SHIM:-/usr/lib/openframe-spotify-soloist/shim/libpulse.so.0}
 CREDENTIAL_SHIM=${OF_SOLOIST_CREDENTIAL_SHIM:-/usr/lib/openframe-spotify-soloist/shim/libsoloist-credential.so.0}
+SHIM_DIR=${SHIM%/*}
 SOLOIST=${OF_SOLOIST_BINARY:-/var/lib/openframe-spotify-soloist/bin/soloist}
 HOST_ARCH=${OF_SOLOIST_HOST_ARCH:-}
 CREDENTIAL=${OF_SOLOIST_CREDENTIAL:-}
@@ -67,7 +68,7 @@ export APULSE_PLAYBACK_DEVICE
 if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
 	exec "$QEMU" -L "$SYSROOT" \
 		-E "LD_PRELOAD=$SHIM" \
-		-E "LD_LIBRARY_PATH=$ARCHLIB" \
+		-E "LD_LIBRARY_PATH=$SHIM_DIR:$ARCHLIB" \
 		"$LOADER" --library-path "$ARCHLIB" \
 		"$SOLOIST" --version
 fi
@@ -89,7 +90,7 @@ esac
 
 exec "$QEMU" -L "$SYSROOT" \
 	-E "LD_PRELOAD=$CREDENTIAL_SHIM:$SHIM" \
-	-E "LD_LIBRARY_PATH=$ARCHLIB" \
+	-E "LD_LIBRARY_PATH=$SHIM_DIR:$ARCHLIB" \
 	-E "OF_SOLOIST_CREDENTIAL=$HOST_CREDENTIAL" \
 	-E "OF_SOLOIST_LOGIN_STATE=$HOST_LOGIN_STATE" \
 	-E "OF_SOLOIST_AUDIO_SOCKET=$HOST_AUDIO_SOCKET" \

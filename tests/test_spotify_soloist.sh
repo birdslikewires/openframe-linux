@@ -149,7 +149,7 @@ grep -qx -- '-L' "$work/qemu.args" &&
 grep -qx "$loader" "$work/qemu.args" &&
 	grep -qx -- '-E' "$work/qemu.args" &&
 	grep -qx "LD_PRELOAD=$work/libsoloist-credential.so.0:$work/libpulse.so.0" "$work/qemu.args" &&
-grep -qx "LD_LIBRARY_PATH=$archlib" "$work/qemu.args" &&
+grep -qx "LD_LIBRARY_PATH=$work:$archlib" "$work/qemu.args" &&
 	grep -qx "$work/soloist" "$work/qemu.args" &&
 	grep -qx 'OF_SOLOIST_CREDENTIAL=/run/credentials/openframe-spotify-soloist.service/soloist-api-key' "$work/qemu.args" &&
 grep -qx 'OF_SOLOIST_LOGIN_STATE=/run/openframe-spotify-soloist/login-state' "$work/qemu.args" &&
@@ -966,6 +966,34 @@ grep -qE -- '-rw------- .* \.?/etc/openframe-spotify-soloist/api-key' <<< "$cont
 grep -qE -- '-rw------- .* \.?/etc/openframe-spotify-soloist/service.env' <<< "$contents" ||
 	bad "verbose environment conffile is not mode 0600"
 dpkg-deb -x "$main" "$work/extracted"
+readelf -d "$work/extracted/usr/lib/openframe-spotify-soloist/shim/libpulse.so.0" |
+	grep -q '(SONAME).*\\[libpulse.so.0\\]' ||
+	bad "Pulse shim has no SONAME for Soloist dlopen"
+cat > "$work/dlopen-pulse.c" <<'DLOPEN'
+#include <dlfcn.h>
+#include <stdio.h>
+
+int
+main(void)
+{
+	void *handle = dlopen("libpulse.so.0", RTLD_NOW);
+
+	if (!handle) {
+		fprintf(stderr, "%s\n", dlerror());
+		return 1;
+	}
+	if (!dlsym(handle, "pa_context_new"))
+		return 1;
+	dlclose(handle);
+	return 0;
+}
+DLOPEN
+arm-linux-gnueabihf-gcc -Os -Wall -Wextra -Werror \
+	-o "$work/dlopen-pulse" "$work/dlopen-pulse.c" -ldl
+qemu-arm -L /usr/arm-linux-gnueabihf \
+	-E "LD_LIBRARY_PATH=$work/extracted/usr/lib/openframe-spotify-soloist/shim:/usr/arm-linux-gnueabihf" \
+	"$work/dlopen-pulse" ||
+	bad "installed libpulse shim cannot be loaded by its runtime name"
 for script in \
 	"$work/extracted/usr/lib/openframe-spotify-soloist/soloist-qemu" \
 	"$work/extracted/usr/lib/openframe-spotify-soloist/soloist-acquire" \

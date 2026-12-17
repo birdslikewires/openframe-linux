@@ -236,7 +236,8 @@ arm-linux-gnueabihf-gcc -Os -s -shared -fPIC -fvisibility=hidden \
 	"$here/apulse-guest/src/stream.c" \
 	"$here/apulse-guest/src/ring.c" \
 	"$here/apulse-guest/src/host_pcm.c" \
-	-lm -lpthread -Wl,--version-script="$here/apulse-guest/pulse.sym"
+	-lm -lpthread -Wl,-soname,libpulse.so.0 \
+	-Wl,--version-script="$here/apulse-guest/pulse.sym"
 [ "$(od -An -tx1 -N4 "$work/libpulse.so.0" | tr -d '[:space:]')" = 7f454c46 ] &&
 [ "$(od -An -tx1 -j4 -N1 "$work/libpulse.so.0" | tr -d '[:space:]')" = 01 ] &&
 [ "$(od -An -tx1 -j5 -N1 "$work/libpulse.so.0" | tr -d '[:space:]')" = 01 ] &&
