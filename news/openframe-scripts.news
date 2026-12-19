@@ -1,3 +1,4 @@
+26.12.67	DACs built on M2Tech's hiFace, such as North Star's, now show in Settings, Audio, so AirPlay and everything else can play through them.
 26.12.65	The OpenFrame 1 can share its wired network over Wi-Fi, for phones and laptops where there's no Wi-Fi of your own. Set it up in Settings, Network, with Access point.
 26.12.64	The message for an update that didn't finish now says plainly what to do.
 26.12.63	An OpenFrame you haven't named shows on your router as openframe and the end of its MAC address, such as openframe-c3f3, so several are easy to tell apart.
