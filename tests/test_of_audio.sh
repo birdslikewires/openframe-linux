@@ -8,7 +8,8 @@
 # with no volume control getting a software one; a unit whose only card is a DAC; status;
 # Playback in front of the mixer, made at once and at full, and the alert device for alarms
 # on the OpenFrame's own card (with a DAC too), and what status says an alarm mutes;
-# the OpenFrame 2's DECT base (USB, mono at 16 kHz) not taken for a DAC; set refusing what
+# the OpenFrame 2's DECT base (USB, mono at 16 kHz) not taken for a DAC; an M2Tech hiFace DAC
+# (its own driver, no stream0) taken for one; set refusing what
 # it doesn't know. In a Debian Trixie container (Docker) unless it's root
 # in one:
 #   bash tests/test_of_audio.sh
@@ -22,7 +23,7 @@ ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; [ -n "${2:-}" ] && sed 's/^/       /' <<< "$2" | tail -14; FAILS=$((FAILS + 1)); }
 
 A=/src/overlay-debian-trixie/usr/local/sbin/of-audio
-export OF_AUDIO_PROC=/tmp/proc OF_AUDIO_ASOUND=/tmp/asound.conf OF_AUDIO_ALERT=/tmp/conf.d/60-openframe-alert.conf OF_AUDIO_ALARM_NEXT=/tmp/alarm-next OF_AUDIO_STATE=/tmp/state OF_AUDIO_NOBOOTRW=1 OF_AUDIO_SETTLE=0
+export OF_AUDIO_PROC=/tmp/proc OF_AUDIO_SYS=/tmp/sys OF_AUDIO_ASOUND=/tmp/asound.conf OF_AUDIO_ALERT=/tmp/conf.d/60-openframe-alert.conf OF_AUDIO_ALARM_NEXT=/tmp/alarm-next OF_AUDIO_STATE=/tmp/state OF_AUDIO_NOBOOTRW=1 OF_AUDIO_SETTLE=0
 AL=/tmp/conf.d/60-openframe-alert.conf
 mkdir -p /boot/settings /usr/lib/openframe/settings /tmp/proc /tmp/mix /stub
 cp /src/overlay-debian-trixie/boot/settings/audio.txt /usr/lib/openframe/settings/
@@ -74,8 +75,15 @@ export PATH="/stub:$PATH"
 
 builtin() { printf ' 0 [MID            ]: HDA-Intel - HDA Intel MID\n                      HDA Intel MID at 0xd01c0000 irq 16\n'; }
 dac() { printf ' %s [DAC            ]: USB-Audio - USB Audio DAC\n                      Burr-Brown from TI USB Audio DAC at usb-0000:00:1d.1-2, full speed\n' "$1"; }
-cards() { : > /tmp/proc/cards; rm -rf /tmp/proc/card*/; for c in "$@"; do case $c in
-	mid) builtin >> /tmp/proc/cards; mkdir -p /tmp/proc/card0 ;;
+# sysfs: each card's device, the OpenFrame's own on PCI (no USB ids), a USB card's its USB
+# interface, with the ids on the device above it
+sysusb() {    # sysusb <card> <port> <vid> <pid>
+	mkdir -p /tmp/sysdev/usb1/$2/$2:1.0 /tmp/sys/card$1; echo $3 > /tmp/sysdev/usb1/$2/idVendor; echo $4 > /tmp/sysdev/usb1/$2/idProduct
+	ln -sfn /tmp/sysdev/usb1/$2/$2:1.0 /tmp/sys/card$1/device
+}
+cards() { : > /tmp/proc/cards; rm -rf /tmp/proc/card*/ /tmp/sys /tmp/sysdev; for c in "$@"; do case $c in
+	mid) builtin >> /tmp/proc/cards; mkdir -p /tmp/proc/card0 /tmp/sysdev/pci0000:00/0000:00:1b.0 /tmp/sys/card0; echo 0x8086 > /tmp/sysdev/pci0000:00/0000:00:1b.0/vendor
+	     ln -sfn /tmp/sysdev/pci0000:00/0000:00:1b.0 /tmp/sys/card0/device ;;
 	dac*) n=${c#dac}; dac "$n" >> /tmp/proc/cards; mkdir -p /tmp/proc/card$n; echo 08bb:2704 > /tmp/proc/card$n/usbid
 	      printf 'Burr-Brown from TI USB Audio DAC at usb-0000:00:1d.1-2, full speed : USB Audio\n\nPlayback:\n  Status: Stop\n  Interface 1\n    Altset 1\n    Format: S16_LE\n    Channels: 2\n    Endpoint: 0x02 (2 OUT) (ADAPTIVE)\n    Rates: 32000, 44100, 48000\n' > /tmp/proc/card$n/stream0 ;;
 	other*) n=${c#other}; printf ' %s [Audio          ]: USB-Audio - USB Audio Device\n                      C-Media Electronics Inc. USB Audio Device at usb-0000:00:1d.1-3, full speed\n' "$n" >> /tmp/proc/cards
@@ -84,6 +92,12 @@ cards() { : > /tmp/proc/cards; rm -rf /tmp/proc/card*/; for c in "$@"; do case $
 	vega*) n=${c#vega}; printf ' %s [USB            ]: USB-Audio - VegaOne USB\n                      Philips VegaOne USB at usb-0000:00:1d.1-1, full speed\n' "$n" >> /tmp/proc/cards
 	      mkdir -p /tmp/proc/card$n; echo 04cc:5556 > /tmp/proc/card$n/usbid
 	      printf 'Philips VegaOne USB : USB Audio\n\nPlayback:\n  Interface 1\n    Altset 1\n    Format: S16_LE\n    Channels: 1\n    Rates: 16000\n\nCapture:\n  Interface 2\n    Channels: 1\n    Rates: 16000\n' > /tmp/proc/card$n/stream0 ;;
+	# an M2Tech hiFace DAC (North Star's), with a driver of its own: no usbid or stream0, its ids in sysfs alone
+	star*) n=${c#star}; printf ' %s [Star           ]: snd-usb-hiface - North Star\n                      North Star at usb-0000:00:1d.7-1\n' "$n" >> /tmp/proc/cards
+	      mkdir -p /tmp/proc/card$n/pcm0p /tmp/mix/Star; sysusb $n 1-1 04b4 931b ;;
+	# a USB card with a driver of its own whose formats aren't known (a Native Instruments interface)
+	caiaq*) n=${c#caiaq}; printf ' %s [A4DJ           ]: snd-usb-caiaq - Audio 4 DJ\n                      Native Instruments Audio 4 DJ (usb-0000:00:1d.7-2)\n' "$n" >> /tmp/proc/cards
+	      mkdir -p /tmp/proc/card$n; sysusb $n 1-2 17cc 0839 ;;
 	esac; done; }
 mkdir -p /tmp/mix/MID /tmp/mix/DAC
 echo 50 > /tmp/mix/MID/Master; echo none > /tmp/mix/MID/IEC958
@@ -339,6 +353,41 @@ $(bash $A status)"
 cards mid vega1 dac2
 bash $A hotplug 2>/dev/null
 [ "$(setting output)" = 08bb:2704 ] && ok "and a real DAC beside it still is" || bad "a DAC beside the DECT base" "$(setting output)"
+
+# An M2Tech hiFace DAC (a North Star), with a driver of its own and no stream0 or usbid: a DAC
+# by its USB ids in sysfs, never a second OpenFrame's own; mixed in the S32_LE it takes, with
+# a software volume (it has no control of its own), in periods its small buffer holds;
+# chosen, direct, and back.
+rm -f /tmp/state/seen /tmp/mix/Star/*
+bash $A set output=builtin 2>/dev/null
+cards mid star1
+st=$(bash $A status)
+grep -qx 'card=Star usb 04b4:931b North Star' <<< "$st" && [ "$(grep -c '^card=.* builtin ' <<< "$st")" = 1 ] &&
+	ok "a hiFace DAC (North Star): a USB DAC by its sysfs ids, the OpenFrame's own listed once" || bad "a hiFace DAC listed" "$st"
+out=$(bash $A hotplug 2>&1)
+[ "$(setting output)" = 04b4:931b ] && [ "$(pcm)" = hw:CARD=Star ] && block mixer | grep -q 'format S32_LE' && block mixer | grep -q 'rate 44100' &&
+	block mixer | grep -q 'period_size 1764' && block mixer | grep -q 'buffer_size 7056' && grep -q 'name "OpenFrame"' /tmp/asound.conf && [ "$(cat /tmp/mix/Star/OpenFrame 2>/dev/null)" = 25 ] &&
+	bash $A status | grep -qx kind=usb && bash $A status | grep -qx usbid=04b4:931b &&
+	ok "and new to the unit: the output, mixed in S32_LE at 44.1 kHz in periods its 64 KiB buffer holds four of, a software volume at 25%" || bad "a new hiFace DAC" "$out
+$(cat /tmp/asound.conf; ls /tmp/mix/Star)"
+bash $A set mixer_rate=48000 2>/dev/null
+block mixer | grep -q 'rate 48000' && block mixer | grep -q 'format S32_LE' && block mixer | grep -q 'period_size 1920' && block mixer | grep -q 'buffer_size 7680' && ok "the hiFace at 48 kHz" || bad "the hiFace at 48 kHz" "$(cat /tmp/asound.conf)"
+bash $A set mixer_rate=44100 2>/dev/null
+bash $A set direct=yes 2>/dev/null
+grep -q 'slave.pcm "hw:CARD=Star"' /tmp/asound.conf && ! conf | grep -q dmix && [ "$(setting direct)" = 04b4:931b ] &&
+	ok "the hiFace direct: plug straight to it" || bad "the hiFace direct" "$(cat /tmp/asound.conf)"
+bash $A set direct=no 2>/dev/null
+bash $A set output=builtin 2>/dev/null
+[ "$(pcm)" = hw:CARD=MID ] && bash $A set output=04b4:931b 2>/dev/null && [ "$(pcm)" = hw:CARD=Star ] &&
+	ok "the OpenFrame's own chosen, then the hiFace again (as Settings asks)" || bad "choosing between them" "$(cat /tmp/asound.conf)"
+# A USB card with a driver of its own and formats unknown: not offered, and not the OpenFrame's own either
+bash $A set output=builtin 2>/dev/null
+cards mid caiaq1
+st=$(bash $A status)
+! grep -q '^card=A4DJ' <<< "$st" && [ "$(grep -c '^card=' <<< "$st")" = 1 ] && grep -qx output=MID <<< "$st" &&
+	ok "a USB card whose formats aren't known: not offered, nor taken for the OpenFrame's own" || bad "a USB card of unknown formats" "$st"
+cards mid
+bash $A apply 2>/dev/null
 
 # Something playing when the output changes: services start again (playing the new way);
 # Sprite's apps are listed for Sprite; Sprite itself and a program run in a login are left.

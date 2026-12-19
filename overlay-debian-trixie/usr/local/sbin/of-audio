@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-## of-audio v26.12.1 (14th December 2026)
+## of-audio v26.12.2 (19th December 2026)
 ##  Where the OpenFrame's sound goes: its own (the speaker and headphone socket) or a USB DAC,
 ##  from OF-BOOT/settings/audio.txt, written into /etc/asound.conf as ALSA's default.
 ##    of-audio status      the sound cards there are and which is in use, key=value lines:
@@ -81,6 +81,7 @@ ASOUND="${OF_AUDIO_ASOUND:-/etc/asound.conf}"
 ALERT="${OF_AUDIO_ALERT:-/etc/alsa/conf.d/60-openframe-alert.conf}"
 ALARM_NEXT="${OF_AUDIO_ALARM_NEXT:-/var/lib/sprite/alarm-next}"
 PROC="${OF_AUDIO_PROC:-/proc/asound}"
+SYS="${OF_AUDIO_SYS:-/sys/class/sound}"
 PROCFS="${OF_AUDIO_PROCFS:-/proc}"
 STATE="${OF_AUDIO_STATE:-/var/lib/of-audio}"
 MARK="# Written by of-audio from OF-BOOT/settings/audio.txt: it's replaced when that changes."
@@ -94,18 +95,56 @@ LOW=25 # percent, as it sounds (amixer -M, as Sprite's slider): a DAC's volume a
 
 log() { echo "of-audio: $*" >&2; }
 
+# Card $1's USB vendor:product id, if it's a USB card: the usb-audio driver's usbid, or else
+# the USB device's own ids in sysfs (a DAC with a driver of its own, as an M2Tech hiFace has,
+# has no usbid). Nothing for the OpenFrame's own card, which is on PCI.
+usb_id() {
+	local d v p
+	if [ -r "$PROC/card$1/usbid" ]; then cat "$PROC/card$1/usbid"; return 0; fi
+	d=$(readlink -f "$SYS/card$1/device" 2>/dev/null) || return 0
+	# (the card's device is the USB interface: the ids are on the device it's part of)
+	v=$(cat "$d/../idVendor" 2>/dev/null) && p=$(cat "$d/../idProduct" 2>/dev/null) || return 0
+	[[ $v:$p =~ ^[0-9a-f]{4}:[0-9a-f]{4}$ ]] && echo "$v:$p"
+	return 0
+}
+
+# Card $1's driver, from /proc/asound/cards: USB-Audio for most DACs
+card_driver() {
+	local line
+	[ -r "$PROC/cards" ] || return 0
+	while IFS= read -r line; do
+		[[ $line =~ ^\ *([0-9]+)\ \[[^]]*\]:\ ([^ ]+)\ -\  ]] && [ "${BASH_REMATCH[1]}" = "$1" ] && { echo "${BASH_REMATCH[2]}"; return 0; }
+	done < "$PROC/cards"
+	return 0
+}
+
+# USB card $1's playback formats, as usb-audio's stream0 has them (Format:, Channels:, Rates:
+# under Playback:). A DAC with a driver of its own has no stream0, so for the one driver of that
+# kind we know, what it takes is written here as stream0 would say it. snd-usb-hiface (M2Tech's
+# hiFace, and the DACs built on it: North Star, Rockna, CHORD and others) takes stereo S32_LE at
+# 44.1 to 192 kHz (some at 352.8 and 384 kHz too, not needed here). Nothing for any other.
+playback_formats() {
+	if [ -r "$PROC/card$1/stream0" ]; then cat "$PROC/card$1/stream0"; return 0; fi
+	case $(card_driver "$1") in
+		snd-usb-hiface) printf 'Playback:\n  Format: S32_LE\n  Channels: 2\n  Rates: 44100, 48000, 88200, 96000, 176400, 192000\n' ;;
+	esac
+	return 0
+}
+
 # Whether USB card $1 (its index) can be a hi-fi's source: it plays stereo at 44.1 kHz or more
-# (stream0's playback formats). Not the OpenFrame 2's own DECT base (VegaOne, 04cc:5556: mono
-# at 16 kHz, a telephone's sound), a headset or a webcam's microphone.
+# (its playback formats). Not the OpenFrame 2's own DECT base (VegaOne, 04cc:5556: mono
+# at 16 kHz, a telephone's sound), a headset or a webcam's microphone, nor a USB card whose
+# formats aren't known (a driver of its own other than the hiFace's).
 plays_music() {
-	awk '/^Playback:/ { p = 1; next } /^Capture:/ { p = 0 }
+	playback_formats "$1" | awk '/^Playback:/ { p = 1; next } /^Capture:/ { p = 0 }
 		p && /Channels:/ { ch = $2 }
 		p && /Rates:/ { for (i = 2; i <= NF; i++) { r = $i; gsub(/[^0-9]/, "", r); if (ch >= 2 && r + 0 >= 44100) ok = 1 } }
-		END { exit !ok }' "$PROC/card$1/stream0" 2>/dev/null
+		END { exit !ok }'
 }
 
 # The cards there are to play through, a line each: index id kind usbid name (usbid "-" for
-# none).
+# none). A USB card is a DAC whatever its driver, so one with a driver of its own isn't taken
+# for the OpenFrame's own.
 cards() {
 	local line n id drv name u
 	[ -r "$PROC/cards" ] || return 0
@@ -113,8 +152,8 @@ cards() {
 		[[ $line =~ ^\ *([0-9]+)\ \[([^]]*)\]:\ ([^ ]+)\ -\ (.*)$ ]] || continue
 		n=${BASH_REMATCH[1]} id=${BASH_REMATCH[2]} drv=${BASH_REMATCH[3]} name=${BASH_REMATCH[4]}
 		id=${id// /}
-		u=$(cat "$PROC/card$n/usbid" 2>/dev/null)
-		if [ "$drv" = USB-Audio ]; then plays_music "$n" && echo "$n $id usb ${u:--} $name"
+		u=$(usb_id "$n")
+		if [ "$drv" = USB-Audio ] || [ -n "$u" ]; then plays_music "$n" && echo "$n $id usb ${u:--} $name"
 		else echo "$n $id builtin - $name"; fi
 	done < "$PROC/cards"
 }
@@ -241,8 +280,9 @@ mixer_rate() { [ "$(setting mixer_rate)" = 48000 ] && echo 48000 || echo 44100; 
 # DAC doing its job.
 dac_way() {
 	DAC_FMT="" DAC_RATE=""
-	local f="$PROC/card$1/stream0"
-	[ -r "$f" ] || return 0
+	local f
+	f=$(playback_formats "$1")
+	[ -n "$f" ] || return 0
 	read -r DAC_FMT DAC_RATE < <(awk -v want="$(mixer_rate)" '
 		/^Playback:/ { p = 1; next } /^Capture:/ { p = 0 }
 		!p { next }
@@ -253,7 +293,7 @@ dac_way() {
 		/Rates: / && !/continuous/ { for (i = 2; i <= NF; i++) { r = $i; gsub(/[^0-9]/, "", r); rates[r + 0] = 1; if (!first) first = r + 0 } }
 		/Bits: |Rates: / { if (fmt != "" && bits > best) { best = bits; bestfmt = fmt } }
 		function has(r,   i) { if (r in rates) return 1; for (i = 1; i <= n; i++) if (r >= lo[i] && r <= hi[i]) return 1; return 0 }
-		END { rate = has(want) ? want : has(44100) ? 44100 : has(48000) ? 48000 : first; print bestfmt, rate }' "$f")
+		END { rate = has(want) ? want : has(44100) ? 44100 : has(48000) ? 48000 : first; print bestfmt, rate }' <<< "$f")
 }
 
 # Whether an alarm's ringing now (Sprite's alarm-next: ringing=<till when>)
@@ -297,6 +337,13 @@ apply() {
 		44100) periods=$'\n\t\tperiod_size 4410\n\t\tbuffer_size 17640' ;;
 		48000) periods=$'\n\t\tperiod_size 4800\n\t\tbuffer_size 19200' ;;
 	esac
+	# The hiFace's whole buffer is 64 KiB, 8192 frames of S32_LE: too small for those, and dmix would make do with two periods of 4096, which the common rates don't meet simply. So a period of 147 x 12 frames (40 ms; 1920 at 48 kHz), four to the buffer.
+	if [ "$C_KIND" = usb ] && [ "$(card_driver "$C_N")" = snd-usb-hiface ]; then
+		case $rate in
+			44100) periods=$'\n\t\tperiod_size 1764\n\t\tbuffer_size 7056' ;;
+			48000) periods=$'\n\t\tperiod_size 1920\n\t\tbuffer_size 7680' ;;
+		esac
+	fi
 	if [ "$DIRECT" = yes ]; then
 		conf="# $C_NAME, direct: the stream as it is, nothing mixed in, resampled or converted (unless
 # it can't take it), and no volume control here (its own is at full).
